@@ -102,6 +102,6 @@ For a bug report, include the NOMAD version, the affected screen, the steps you 
 
 ## Team
 
-`print("Nombre del Equipo")` · Nicolas Jauregui, Oscar Melendez, Andrik Porchas, Marco Alvarado and Luiz Ruiz.
+`print("Nombre del Equipo")` · Nicolas Jauregui, Oscar Melendez, Andrik Porchas, Marco Alvarado and Luis Ruiz.
 
 [NASA Space Apps team profile](https://www.spaceappschallenge.org/2026/find-a-team/printnombre_del_equipo/) · [Project presentation](docs/NOMAD-Project-Demonstration.pdf)
