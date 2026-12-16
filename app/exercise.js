@@ -85,7 +85,7 @@ function drawExerciseGuide(canvas, phase) {
     line([p(92,145),p(243,145),p(258,131),p(258,75)],slate,5);
     line([p(258,75),p(231,75)],slate,5);
     line([p(129,143),hip,p(207,143)],gold,2);
-    [phase+Math.PI,phase].forEach((angle,index)=>{
+    [Math.PI-phase,-phase].forEach((angle,index)=>{
       const ankle=p(167+Math.cos(angle)*39,138-Math.max(0,Math.sin(angle))*22);
       leg(hip,p(174+Math.cos(angle+.45)*22,113-Math.max(0,Math.sin(angle))*12),ankle,p(ankle[0]+13,ankle[1]+3),index ? blue : '#7095a7');
     });

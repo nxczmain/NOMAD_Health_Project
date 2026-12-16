@@ -252,6 +252,7 @@ async function submitLogin(form) {
 }
 
 function exitCrew() {
+  clearDeveloperTools();
   flushJournal(false);
   clearTimeout(journalSummaryTimer);
   cameraScreen?.controller.abort();
@@ -409,6 +410,18 @@ function showHamTour(index) {
   drawHam($('modal').querySelector('canvas.ham-avatar'));
   syncHamPresence();
   $('modal').querySelector('[data-action="ham-tour"]').focus();
+}
+
+function appNavigationReply(query) {
+  const question = query.trim().toLowerCase().replace(/[.!?]+$/,'');
+  if (/^(?:what can (?:you|ham|nomad) do(?: (?:in|for me in) (?:nomad|this app))?|what can i do (?:in|with) nomad|how do i use nomad)$/.test(question)) {
+    return {content:hamTour.map(stop => stop.title+'. '+stop.text).concat('Documents. Find onboard references.').join('\n')};
+  }
+  const subject = /^(?:where (?:can|do) i (?:find|open|see)|how do i open) (?:the |my )?(home|assistant|health|records|documents|settings)(?: in nomad)?$/.exec(question)?.[1];
+  if (!subject) return null;
+  const stop = [...hamTour,{route:'guias',title:'Documents',text:'Find onboard references.'},
+    {route:'settings',title:'Settings',text:'Review preferences and model settings.'}].find(item => item.title.toLowerCase() === subject);
+  if (stop) return {content:'Open '+stop.title+'. '+stop.text,appRoute:{route:stop.route,title:stop.title}};
 }
 
 function listenToHamInput(control) {
@@ -772,18 +785,23 @@ function intakeTranscript(current, prompt) {
     (prompt && !current.clarificationFor ? messageBubble({role:'assistant',content:prompt.prompt},'',UI.ham('ham-small',4,'check')) : '');
 }
 
-function painRange(name, disabled) {
-  return '<div class="pain-range">'+field('Pain intensity','<input name="'+name+
-    '" type="range" min="0" max="10" step="1" value="5" data-pain-rating'+disabled+'>')+
-    '<div class="range-scale"><small>0 · No pain</small><output>5 / 10</output><small>10 · Strongest pain</small></div></div>';
+function ratingRange(name, disabled, mood = false) {
+  const label = mood ? 'Mood' : 'Pain intensity';
+  const min = mood ? 1 : 0;
+  const low = mood ? 'Very low mood' : 'No pain';
+  const high = mood ? 'Very good mood' : 'Strongest pain';
+  return '<div class="pain-range">'+field(label,'<input name="'+name+
+    '" type="range" min="'+min+'" max="10" step="1" value="5" data-check-rating'+disabled+'>')+
+    '<div class="range-scale"><small>'+min+' · '+low+'</small><output>5 / 10</output><small>10 · '+high+'</small></div></div>';
 }
 
 function pendingPainForm(turns, mode) {
   const pending = turns.at(-1)?.bodyFollowUp;
   if (pending?.field !== 'intensity') return '';
   return '<form id="chat-pain-form" class="pain-card" data-mode="'+mode+'" data-record="'+escape(pending.id)+'">'+
-    painRange('rating',busy || summaryPending ? ' disabled' : '')+
-    '<button class="button primary compact"'+(busy || summaryPending ? ' disabled' : '')+'>Save pain rating</button></form>';
+    ratingRange('rating',busy || summaryPending ? ' disabled' : '')+
+    '<div class="actions"><button type="submit" class="button primary compact"'+(busy || summaryPending ? ' disabled' : '')+'>Save pain rating</button>'+
+    '<button type="submit" class="button compact" value="skip"'+(busy || summaryPending ? ' disabled' : '')+'>Skip pain rating</button></div></form>';
 }
 
 function intakeComposer(prompt) {
@@ -793,14 +811,15 @@ function intakeComposer(prompt) {
   const options = prompt.options ? '<div class="actions intake-options">'+Object.entries(prompt.options).map(([key,label]) =>
     button(label,'intake-option','','data-answer="'+key+'"'+disabled)).join('')+'</div>' : '';
   const acceptsText = !prompt.options || prompt.freeText;
-  const answer = prompt.range ? painRange('answer',disabled) : acceptsText ?
+  const moodRating = prompt.metric?.key === 'mood';
+  const answer = prompt.range || moodRating ? ratingRange('answer',disabled,moodRating) : acceptsText ?
     field(prompt.metric ? metricNames[prompt.metric.key]+' ('+prompt.metric.unit+')' : 'Your answer',prompt.metric ? '<input name="answer" inputmode="'+(prompt.metric.key === 'pressure' ? 'text' : 'decimal')+'" autocomplete="off" maxlength="60" value="'+escape(existing)+'"'+disabled+'>' :
       '<textarea name="answer" rows="2" maxlength="'+(prompt.key === 'note' ? 1500 : 700)+'"'+disabled+'>'+escape(prompt.options ? '' : existing)+'</textarea>') : '';
   const measure = prompt.metric ? '<div class="measure-question">'+UI.icon(prompt.metric.key)+'<strong>'+metricNames[prompt.metric.key]+'</strong></div>' : '';
   const pending = draft().clarificationFor ? '<p class="micro">Current check-in question · '+escape(prompt.prompt)+'</p>' : '';
   return '<form id="intake-form" class="intake-form intake-card">'+pending+measure+options+answer+(prompt.key === 'note' ?
     field('Photo (optional)','<input name="image" type="file" accept="image/jpeg,image/png,image/webp"'+disabled+'>')+preview(draft().image) : '')+
-    '<div class="actions">'+(acceptsText ? '<button class="button primary"'+disabled+'>'+(prompt.range ? 'Save pain rating' : 'Send')+'</button>' : '')+
+    '<div class="actions">'+(acceptsText ? '<button class="button primary"'+disabled+'>'+(prompt.range ? 'Save pain rating' : moodRating ? 'Save mood rating' : 'Send')+'</button>' : '')+
     (prompt.key === 'symptoms' ? button('Nothing to report','intake-option','','data-answer="none"'+disabled) : '')+
     (prompt.optional ? button('Skip','skip-intake','',disabled) : '')+'</div><p class="error" role="alert"></p></form>';
 }
@@ -849,13 +868,13 @@ function beginIntake(force = false) {
   if (draft()?.mode !== 'chat') {
     const last = records().find(entry => entry.date < E.dateKey() && (simulation() || !entry.sample));
     const yesterday = E.weekly([],state.env,2)[0].date;
-    const bodyConcern = bodyRecords().find(item => item.date === yesterday && item.symptom !== 'resolved');
-    const recentConcern = state.records.find(entry => entry.date === yesterday && entry.details?.some(item => item.title === 'Symptoms'))?.details
+    const bodyConcern = bodyRecords().find(item => item.date === yesterday && item.env === state.env && item.symptom !== 'resolved');
+    const recentConcern = records().find(entry => entry.date === yesterday && (simulation() || !entry.sample) && entry.details?.some(item => item.title === 'Symptoms'))?.details
       .find(item => item.title === 'Symptoms')?.answer || (bodyConcern ? symptoms[bodyConcern.symptom]+' in '+regions[bodyConcern.region] : '');
     const previous = state.records.filter(entry => entry.date <= E.dateKey() && (simulation() || !entry.sample))
       .sort((a,b) => b.date.localeCompare(a.date))[0];
-    const recentChat = freeChatTurns().filter(turn => turn.role === 'user' && turn.date === E.dateKey() &&
-      turn.env === state.env && (!turn.mode || turn.mode === 'chat')).slice(-4).map(turn => turn.content.slice(0,260));
+    const recentChat = (state.conversations || []).filter(turn => turn.role === 'user' && turn.date >= yesterday &&
+      turn.env === state.env && (!turn.mode || ['chat','physical','mental'].includes(turn.mode))).slice(-12).map(turn => turn.content.slice(0,260));
     const personal = {name:firstName(),recent:last ? {sleep:last.values.sleep,mood:last.values.mood} : null,
       recentConcern:recentConcern?.slice(0,115),recentChat,
       changedEnvironment:!!previous && previous.env !== state.env};
@@ -870,6 +889,14 @@ async function submitIntake(value, skip = false, file) {
   const prompt = CI.question(current);
   if (!prompt) return;
   const activeSession = session;
+  const inspection = developerMode() ? {query:value || 'Skipped',mode:'Daily check-in',question:prompt.prompt,signIn:developerSignIn} : null;
+  const inspectCheckIn = (result,route) => {
+    if (!inspection || session !== activeSession) return;
+    const turn = result.turns.at(-1);
+    rememberDeveloperResponse({...inspection,route,topic:CI.symptomTopic(result),
+      next:CI.urgent(result) ? 'Emergency path' : CI.question(result)?.prompt || 'Check-in complete',
+      reply:turn?.role === 'assistant' ? turn : undefined});
+  };
   let next;
   try {
     let kind = skip ? '' : CI.emergencyKind(value);
@@ -887,9 +914,11 @@ async function submitIntake(value, skip = false, file) {
       busy = true;
       hamChatWork = 'check';
       if (missionIndexing) await missionIndexing;
-      const reply = await AI.answer(value,current.turns,library,crewContext('chat',value)).catch(() => null);
+      const reply = await AI.answer(value,current.turns,library,crewContext('chat',value),'',true,'',false,undefined,
+        inspection ? sources => { inspection.selected = sources; } : undefined).catch(() => null);
       if (session !== activeSession || draft() !== current) return;
-      if (reply?.text) next.turns[next.turns.length-1] = {role:'assistant',content:reply.text,paragraph:reply.paragraph,sources:reply.sources};
+      if (reply?.text) next.turns[next.turns.length-1] = {role:'assistant',content:reply.text,paragraph:reply.paragraph,
+        sources:reply.sources,related:reply.related,interpreter:reply.interpreter,localModel:reply.localModel};
     }
     if (file && !CI.urgent(next)) {
       busy = true;
@@ -910,23 +939,31 @@ async function submitIntake(value, skip = false, file) {
   }
   if (session !== activeSession || draft() !== current) return;
   stopSpeech();
-  if (CI.urgent(next)) return finishIntake(next);
+  if (CI.urgent(next)) {
+    inspectCheckIn(next,'Emergency response');
+    return finishIntake(next,current);
+  }
   if (!setDraft(next)) return;
   if (next.clarificationFor) {
+    inspectCheckIn(next,'Check-in clarification');
     if (view() === 'bot') { render(); presentHam(next.turns.at(-1)); }
     return;
   }
   if (next.turns.at(-1)?.role === 'assistant' && view() === 'bot') presentHam(next.turns.at(-1));
-  return prepareIntakeQuestion(draft());
+  if (!inspection) return prepareIntakeQuestion(draft());
+  await prepareIntakeQuestion(draft());
+  const prepared = session === activeSession ? draft() : null;
+  inspectCheckIn(prepared || next,prepared?.next ? 'Model-selected check-in question' : 'Built-in check-in logic');
 }
 
-function finishIntake(current = draft()) {
+function finishIntake(current = draft(), resumeFrom) {
   if (current?.mode !== 'chat' || busy) return;
   const entry = CI.toEntry(current,state.records.find(item => item.env === current.env && item.date === current.date));
   entry.sample = simulation();
   const urgent = CI.urgent({...current,values:entry.values,sample:entry.sample});
   const drafts = {...state.drafts};
-  delete drafts[current.env];
+  if (urgent && resumeFrom && !CI.urgent(resumeFrom)) drafts[current.env] = resumeFrom;
+  else delete drafts[current.env];
   const urgentReport = urgent && (current.turns.findLast(turn => turn.role === 'user' && CI.emergencyKind(turn.content) === urgent) ||
     current.turns.findLast(turn => turn.role === 'user'));
   const reply = urgent === 'temperature' ? temperatureAlert(entry) :
@@ -937,7 +974,10 @@ function finishIntake(current = draft()) {
   entry.summary = reply;
   const measurements = {values:entry.values,flags:CI.differingReadings(entry).map(metric => metric.key)};
   const turn = {...(hasData ? reply : {}),role:'assistant',mode:'check',date:current.date,env:current.env,
-    content:hasData ? reply.text : 'Check-in skipped.',measurements,urgent:!!urgent,urgentKind:urgent || undefined,incidentId:entry.emergencyId};
+    content:hasData ? reply.text : 'Check-in skipped.',measurements,urgent:!!urgent,urgentKind:urgent || undefined,incidentId:entry.emergencyId,
+    carePriority:urgent ? 'immediate' : Object.keys(current.answers).some(key => key === 'symptoms' && current.answers[key]) ?
+      (E.evaluate(entry,state.profile).attention === 'review' ? 'review' : 'monitor') : undefined,
+    concernTurn:urgent ? current.bodyTurnId : undefined};
   const dailyFlow = current.date === E.dateKey() ?
     {...flow(),date:current.date,check:urgent ? 'urgent' : hasData ? 'done' : 'pending'} : state.dailyFlow;
   const owner = session;
@@ -1045,7 +1085,9 @@ function summaryParagraph(value) {
 
 function paragraphReply(value) {
   const handoff = value.handoff ? '<p class="micro emergency-handoff">Report to responders: “'+escape(AI.clearTags(value.handoff))+'”</p>' : '';
-  const actions = (value.medicationIntake ? '<div class="actions">'+button('Record this dose','record-medication','compact','data-medication="'+escape(value.medicationIntake)+'"')+'</div>' : '')+(value.inventory ? '<div class="actions">'+button('Open medical supplies','medical-supplies','compact')+'</div>' : '')+(value.related?.length ? '<div class="actions">'+value.related.map((source,index) =>
+  const actions = (value.openBodyMap ? '<div class="actions">'+button('Open body map','open-body-map','compact')+'</div>' : '')+
+    (value.appRoute ? '<div class="actions">'+link('Open '+value.appRoute.title,value.appRoute.route,'compact')+'</div>' : '')+
+    (value.medicationIntake ? '<div class="actions">'+button('Record this dose','record-medication','compact','data-medication="'+escape(value.medicationIntake)+'"')+'</div>' : '')+(value.inventory ? '<div class="actions">'+button('Open medical supplies','medical-supplies','compact')+'</div>' : '')+(value.related?.length ? '<div class="actions">'+value.related.map((source,index) =>
     documentTarget({...source, action:index === 0 ? 'Open relevant passage' : source.title})).join('')+'</div>' :
     value.related ? '<div>'+link('Open Documents','guias','compact')+'</div>' : '');
   if (value.sections && !value.urgent) return replySections(value)+actions;
@@ -1222,6 +1264,7 @@ function reportView() {
 }
 
 function render() {
+  CrewSosUI.refresh();
   const route = view();
   $('developer-report-launcher').hidden = !developerMode();
   const routeChanged = route !== renderedRoute;
@@ -1425,6 +1468,7 @@ async function sendMessage(query, mode = 'chat', searchContext = '', deep = fals
   if (!session || !query || busy || summaryPending) return;
   stopSpeech();
   const currentSession = session;
+  const inspection = developerMode() ? {query,mode,route:'Built-in response',signIn:developerSignIn} : null;
   const [turn] = datedTurns([{role:'user',content:query}]);
   const scoped = ['physical','mental'].includes(mode);
   const conversational = mode === 'chat' || scoped;
@@ -1432,8 +1476,23 @@ async function sendMessage(query, mode = 'chat', searchContext = '', deep = fals
   const history = timeline.filter(item => !item.mode || item.mode === mode).slice(-12).map(({role,content}) => ({role,content}));
   turn.mode = mode;
   turn.thread = state.chatThread || '';
-  const bodyFollowUp = globalThis.MissionCare?.bodyFollowUp(state,query,turn,timeline.findLast(item => item.role === 'assistant'));
-  const body = bodyFollowUp?.body || globalThis.MissionCare?.captureBody(state,query,turn,history.filter(item => item.role === 'user').at(-1)?.content) || state.body;
+  const filterActive = mode === 'chat' || mode === 'physical';
+  const latest = timeline.at(-1);
+  const continuation = filterActive && latest?.role === 'assistant' && latest.env === turn.env &&
+    (latest.thread || '') === turn.thread ? AI.resumeSearch(latest.searchClarification,query) : null;
+  const effectiveQuestion = continuation?.question || query;
+  const normalizedQuestion = globalThis.HamLanguage.interpret(effectiveQuestion);
+  const localClarification = filterActive && (continuation?.clarification || AI.searchClarification(normalizedQuestion,library));
+  if (inspection && normalizedQuestion !== query) inspection.preparedQuery = normalizedQuestion;
+  const mapRequest = filterActive ? globalThis.MissionCare?.bodyMapRequest(query,timeline) : '';
+  const appHelp = !mapRequest && conversational ? appNavigationReply(query) : null;
+  if (mapRequest) turn.bodyMapRequest = mapRequest;
+  const bodyFollowUp = !mapRequest && globalThis.MissionCare?.bodyFollowUp(state,query,turn,timeline.findLast(item => item.role === 'assistant'));
+  const capture = !mapRequest && !appHelp && !bodyFollowUp && !localClarification ?
+    globalThis.MissionCare?.captureBodyStatus(state,normalizedQuestion,turn,history.findLast(item => item.role === 'user')?.content) : null;
+  const body = bodyFollowUp?.body || capture?.body || state.body;
+  if (capture?.activity) turn.bodyMapActivity = capture.activity;
+  if (!mapRequest && localClarification) turn.bodyMapActivity = {reason:'clarification'};
   if (!save({...state,body,conversations:[...(state.conversations || []),turn]})) return;
   const currentAlert = activeEmergency();
   const safetyHistory = timeline.filter(item => item.date === turn.date && (!item.urgent || (currentAlert &&
@@ -1442,40 +1501,60 @@ async function sendMessage(query, mode = 'chat', searchContext = '', deep = fals
   const isVisible = () => scoped ? view() === 'health' && healthTab === mode &&
     (mode !== 'physical' || physicalTab === 'body') : view() === 'bot';
   const resolved = AI.resolvedMessage(query);
-  let kind = CI.emergencyKind(query);
-  const cpr = conversational ? AI.cprProcedure(query,history,library,environment().name) : null;
-  const immediate = !kind && !cpr && conversational && mode !== 'mental' ? AI.quickCare?.(query,library,environment().name) : null;
+  let kind = CI.emergencyKind(effectiveQuestion);
+  const cpr = conversational ? AI.cprProcedure(effectiveQuestion,history,library,environment().name) : null;
+  const immediate = !kind && !cpr && filterActive ? AI.quickCare?.(effectiveQuestion,library,environment().name) : null;
   let interpretation;
-  if (!kind && !resolved && !bodyFollowUp && conversational && !cpr && !immediate) {
+  if (!kind && !resolved && !bodyFollowUp && !mapRequest && !appHelp && conversational && !cpr && !immediate) {
     busy = true;
     hamChatWork = mode;
     if (isVisible()) render();
     try {
-      kind = await AI.assessSafety(query,safetyHistory,environment().name).catch(() => '');
-      if (!kind) interpretation = await AI.interpretMessage(query,history,environment().name);
+      kind = await AI.assessSafety(effectiveQuestion,safetyHistory,environment().name).catch(() => '');
+      if (!kind && !localClarification) interpretation = await AI.interpretMessage(effectiveQuestion,history,environment().name,library);
     } catch { interpretation = {unavailable:true}; }
     finally { if (session === currentSession) { busy = false; hamChatWork = ''; } }
     if (session !== currentSession) return;
   }
   if (typeof reclassifyDrillAlert === 'function') reclassifyDrillAlert(query,kind,mode,timeline);
+  const clarification = filterActive && (localClarification || interpretation?.clarification);
   const nextEnv = mode === 'chat' ? E.detectEnvironmentChange(query) : null;
   const lowTemperature = !resolved && !scoped && mode !== 'guide' && E.hasLowBodyTemperature(today()) &&
     emergencyAlerts().some(alert => alert.reason && !(state.dismissedAlerts || []).some(record => record.id === alert.id));
   const urgent = kind || (lowTemperature ? 'temperature' : '');
   let response;
   if (urgent) {
-    const alert = kind ? (['medical','unresponsive'].includes(kind) && cpr) || emergencyAnswer(kind,query) : temperatureAlert(today());
-    response = {...alert,content:alert.text,urgent:true,urgentKind:urgent,incidentId:crypto.randomUUID()};
+    if (inspection) inspection.route = 'Emergency response';
+    const alert = kind ? (['medical','unresponsive'].includes(kind) && cpr) || emergencyAnswer(kind,effectiveQuestion) : temperatureAlert(today());
+    response = {...alert,content:alert.text,urgent:true,urgentKind:urgent,incidentId:crypto.randomUUID(),concernTurn:turn.id};
   } else if (cpr) {
+    if (inspection) inspection.route = 'Microgravity CPR reference';
     response = {...cpr,content:cpr.text};
   } else if (resolved && currentAlert) {
     response = {content:'[[neutral]] Thanks for the update. The emergency alert is still available. You can dismiss it once the immediate concern has been addressed.'};
+  } else if (mapRequest) {
+    if (inspection) inspection.route = 'Local Body map';
+    response = {content:MissionCare.bodyMapReply(state,mapRequest,query,timeline),openBodyMap:true};
+  } else if (appHelp) {
+    if (inspection) inspection.route = 'App guide';
+    response = appHelp;
   } else if (immediate) {
+    if (inspection) inspection.route = 'Built-in care guidance';
     response = {...immediate,content:immediate.text};
   } else if (bodyFollowUp) {
+    if (inspection) inspection.route = 'Symptom follow-up';
     response = {content:bodyFollowUp.text,bodyFollowUp:bodyFollowUp.bodyFollowUp};
-  } else if (globalThis.MissionCare?.bodyQuestion(state,query,turn)) {
-    const question = MissionCare.bodyQuestion(state,query,turn);
+  } else if (clarification && !nextEnv) {
+    if (inspection) {
+      inspection.route = 'Search clarification';
+      inspection.interpreted = interpretation?.route;
+      inspection.clarificationTerm = clarification.term;
+    }
+    response = {content:AI.clarificationPrompt(clarification),searchClarification:clarification,
+      interpreter:interpretation ? AI.clinicalModel() : undefined};
+  } else if (!continuation?.question && globalThis.MissionCare?.bodyQuestion(state,normalizedQuestion,turn)) {
+    const question = MissionCare.bodyQuestion(state,normalizedQuestion,turn);
+    if (inspection) inspection.route = 'Symptom recording question';
     response = {content:question.text,bodyFollowUp:question.bodyFollowUp};
   } else if (nextEnv) {
     let text = E.environments[nextEnv].name+' is already the active environment.';
@@ -1487,22 +1566,28 @@ async function sendMessage(query, mode = 'chat', searchContext = '', deep = fals
     response = {content:text};
   } else {
     const review = mode === 'daily' || mode === 'week';
-    const detected = conversational ? AI.chatIntent(query,history) : null;
+    const detected = conversational ? AI.chatIntent(effectiveQuestion,history) : null;
+    const goal = interpretation?.goal || detected?.explanation;
     const intent = interpretation && !interpretation.unavailable ? {
-      ...detected,health:detected.procedure || interpretation.responseMode === 'procedure' || interpretation.route === 'medical',
-      mental:!detected.procedure && interpretation.responseMode !== 'procedure' && interpretation.route === 'mental',
+      ...detected,health:detected.explanation || detected.documents || detected.procedure || interpretation.responseMode === 'procedure' || interpretation.route === 'medical',
+      mental:!detected.documents && !detected.procedure && interpretation.responseMode !== 'procedure' && interpretation.route === 'mental',
       current:interpretation.route === 'medical' ? detected.current : '',
       search:interpretation.search,procedure:detected.procedure || interpretation.responseMode === 'procedure'
     } : detected;
-    const mismatch = scoped ? AI.scopeMismatch(mode,query) : '';
+    const mismatch = scoped ? AI.scopeMismatch(mode,effectiveQuestion) : '';
     const emotional = mode === 'mental' || (mode === 'chat' && intent.mental);
     const focus = mode === 'physical' ? 'physical' : mode === 'chat' && intent.current ? 'current' : '';
     const preferDeep = deep || mode === 'week' || mode === 'guide' ||
-      Boolean(intent?.health && /\b(?:compare|contrast|compara|comparar)\b/i.test(query));
+      Boolean(intent?.health && /\b(?:compare|contrast|compara|comparar)\b/i.test(effectiveQuestion));
     const companionMode = mode === 'chat' && chatMode === 'companion' && !intent.health && !emotional && !preferDeep;
-    const present = intent?.current || query;
+    const present = intent?.current || effectiveQuestion;
     const context = focus ? physicalContext(present,intent?.prior) : null;
     let social;
+    if (inspection) {
+      inspection.route = mismatch ? 'Health scope redirect' : emotional ? 'Mental health support' : goal?.kind === 'explain_term' ? 'Term explanation' : 'Document-backed response';
+      inspection.interpreted = interpretation?.route;
+      inspection.goal = goal;
+    }
     busy = true;
     hamChatWork = conversational ? mode : 'chat';
     if (isVisible()) render();
@@ -1514,21 +1599,27 @@ async function sendMessage(query, mode = 'chat', searchContext = '', deep = fals
       } else if (emotional) {
         if (missionIndexing) await missionIndexing;
         if (session !== currentSession) return;
-        result = await AI.mentalSupport(query,history,mentalContext(),library,preferDeep);
+        result = await AI.mentalSupport(effectiveQuestion,history,mentalContext(),library,preferDeep);
       } else {
         if (companionMode) {
-          social = await AI.companion(query,history,environment().name,firstName());
+          social = await AI.companion(effectiveQuestion,history,environment().name,firstName());
           if (session !== currentSession) return;
         }
         if ((!social || social.health) && missionIndexing) {
           await missionIndexing;
           if (session !== currentSession) return;
         }
-        const data = social && !social.health ? null : context || crewContext(mode,query);
+        const data = social && !social.health ? null : context || crewContext(mode,effectiveQuestion);
         const hasReviewData = !review || data.checkIns.length > 0;
         const terms = searchContext || (review ? reviewSearch(data) : intent?.search || '');
+        if (inspection) {
+          inspection.search = terms;
+          if (social && !social.health && social.text) inspection.route = 'Companion conversation';
+        }
         result = social && !social.health && social.text ? social :
-          hasReviewData ? await AI.answer(present,conversational ? history : [],library,data,terms,!!intent?.procedure || (!intent?.search && !focus),focus,preferDeep,interpretation) : null;
+          hasReviewData ? await AI.answer(effectiveQuestion,conversational ? history : [],library,data,terms,
+            !!intent?.procedure || (!intent?.search && !focus),focus,preferDeep,interpretation,
+            inspection ? (sources,termsUsed) => { inspection.selected = sources; inspection.search = termsUsed; } : undefined) : null;
         if (session !== currentSession) return;
       }
       if (session !== currentSession) return;
@@ -1537,10 +1628,16 @@ async function sendMessage(query, mode = 'chat', searchContext = '', deep = fals
       const reply = review && !turn.modelTurn ? localReview(mode, result?.text) : result;
       response = {content:reply?.text || reply,paragraph:reply?.paragraph,
         introduction:reply?.introduction,steps:reply?.steps,related:reply?.related,inventory:reply?.inventory,medicationIntake:reply?.medicationIntake,
-        sections:reply?.sections,sources:reply?.sources,modelTurn:turn.modelTurn,companion:turn.companion,
-        mentalSupport:emotional || undefined,localModel:reply?.localModel,interpreter:reply?.interpreter};
+        sections:reply?.sections,sources:reply?.sources,searchClarification:filterActive ? reply?.searchClarification : undefined,
+        modelTurn:turn.modelTurn,companion:turn.companion,
+        mentalSupport:emotional || undefined,localModel:reply?.localModel,
+        interpreter:reply?.interpreter || (interpretation && !interpretation.unavailable ? AI.clinicalModel() : undefined)};
       if ((turn.modelTurn && !emotional) || turn.companion) model = 'ready';
     } catch (error) {
+      if (inspection) {
+        inspection.route = 'Fallback response';
+        inspection.error = error.message;
+      }
       if (session === currentSession && focus) {
         const fallback = AI.physicalFallback(present,context);
         response = {content:fallback.text,paragraph:fallback.paragraph};
@@ -1549,7 +1646,7 @@ async function sendMessage(query, mode = 'chat', searchContext = '', deep = fals
       } else if (session === currentSession) {
         if (missionIndexing) await missionIndexing;
         if (session !== currentSession) return;
-        const related = AI.findPassages(query,history,library,searchContext,environment().name);
+        const related = AI.findPassages(normalizedQuestion,[],library,searchContext,environment().name);
         const text = review ? summaryParagraph(localReview(mode,'Ham is unavailable.')) :
           related.length ? 'Ham could not respond. These passages match your question.' :
           library.length ? 'Ham could not respond, and no related passage was found.' :
@@ -1561,8 +1658,13 @@ async function sendMessage(query, mode = 'chat', searchContext = '', deep = fals
   if (session !== currentSession) return;
   let reply;
   if (response) {
-    [reply] = datedTurns([{...response,role:'assistant',mode,date:turn.date,env:turn.env,thread:turn.thread}]);
+    const concern = globalThis.CarePriority && conversational && mode !== 'mental' &&
+      globalThis.CarePriority.forReport(state.body || [],turn,bodyFollowUp?.bodyFollowUp || response.bodyFollowUp);
+    const carePriority = urgent ? 'immediate' : concern || (!mapRequest && conversational && mode !== 'mental' &&
+      !mapRequest && !appHelp && !response.searchClarification && AI.chatIntent(query,[]).current ? 'monitor' : undefined);
+    [reply] = datedTurns([{...response,carePriority,role:'assistant',mode,date:turn.date,env:turn.env,thread:turn.thread}]);
     if (!scoped) chat.push(reply);
+    if (inspection) rememberDeveloperResponse({...inspection,reply});
     const dailyFlow = urgent ? {...flow(),date:E.dateKey(),check:'urgent'} : state.dailyFlow;
     const checkBeforeAlert = urgent && flow().check !== 'urgent' ? flow().check : state.checkBeforeAlert;
     if (!save({...state,dailyFlow,checkBeforeAlert,urgentAlert:urgent ? reply : state.urgentAlert,conversations:[...(state.conversations || []),reply]}) && urgent) {
@@ -1572,7 +1674,7 @@ async function sendMessage(query, mode = 'chat', searchContext = '', deep = fals
   if (isVisible()) {
     render();
     if (urgent && reply) $('main').querySelector('[data-incident="'+CSS.escape(reply.incidentId)+'"]')?.focus({preventScroll:true});
-    else $(scoped ? 'health-chat-form' : 'chat-form')?.elements.query.focus();
+    else ($(scoped ? 'health-chat-form' : 'chat-form')?.elements.query || $('chat-pain-form')?.elements.rating)?.focus();
     presentHam(reply);
   } else if (['bot','settings'].includes(view()) ||
       (view() === 'health' && !(healthTab === 'physical' && physicalTab === 'ultrasound'))) {
@@ -1580,8 +1682,8 @@ async function sendMessage(query, mode = 'chat', searchContext = '', deep = fals
   } else syncHamPresence();
   if (urgent && view() !== 'bot' && !scoped) showRoute('bot');
   if (kind && reply) {
-    addEmergencyHandoff(query,kind,reply,currentSession);
-    if (!cpr && ['medical','unresponsive'].includes(kind)) void addClinicalProcedure(query,history,reply,currentSession,deep);
+    addEmergencyHandoff(effectiveQuestion,kind,reply,currentSession);
+    if (!cpr && ['medical','unresponsive'].includes(kind)) void addClinicalProcedure(effectiveQuestion,history,reply,currentSession,deep);
   }
 }
 
@@ -1707,6 +1809,7 @@ document.addEventListener('click',(event) => {
   if (action === 'profile-next' || action === 'profile-back') return profileStep(action === 'profile-next');
   if (action === 'capture-camera') return cameraScreen?.capture?.();
   if (action === 'new-profile') return profileModal(true);
+  if (CrewSosUI.click(control)) return;
   if (session && workspaceClick(control)) return;
   if (action === 'medical-supplies') return medicalSuppliesModal();
   if (action === 'add-medical-supply') return medicalSuppliesModal({name:'',quantity:null});
@@ -1721,6 +1824,7 @@ document.addEventListener('click',(event) => {
   if (action === 'report-problem' && developerMode()) return problemModal();
   if (action === 'close-problem-report') return $('problem-dialog').close();
   if (action === 'open-developer-reports' && developerMode()) return void openDeveloperReports();
+  if (developerTool(control)) return;
   if (action === 'download-local-models') return void downloadRequiredModels();
   if (action === 'exercise-motion') {
     exerciseMotion = !exercisePlays();
@@ -1812,6 +1916,14 @@ document.addEventListener('click',(event) => {
     }
   }
 });
+document.addEventListener('keydown',(event) => {
+  if (event.key !== 'Enter' || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey || event.isComposing) return;
+  const input = event.target;
+  if (!input.matches?.('textarea') || !['chat-form','health-chat-form','intake-form'].includes(input.form?.id)) return;
+  event.preventDefault();
+  if (!input.disabled && !event.repeat) input.form.requestSubmit();
+});
+
 document.addEventListener('input',(event) => {
   const control = event.target;
   listenToHamInput(control);
@@ -1823,7 +1935,7 @@ document.addEventListener('input',(event) => {
     $('intensity-value').textContent = bodyEdit.intensity+' / 10';
   }
   if (control.dataset.preference === 'volume') $('volume-value').value = control.value+'%';
-  if (control.hasAttribute('data-pain-rating')) control.closest('.pain-range').querySelector('output').value = control.value+' / 10';
+  if (control.hasAttribute('data-check-rating')) control.closest('.pain-range').querySelector('output').value = control.value+' / 10';
 });
 document.addEventListener('change',(event) => {
   const control = event.target;
@@ -1871,6 +1983,8 @@ $('problem-dialog').addEventListener('close',() => {
 document.addEventListener('submit',async (event) => {
   event.preventDefault();
   const form = event.target;
+  if (form.id === 'sos-settings-form') return CrewSosUI.configure(form);
+  if (form.id === 'developer-bench-form') return runDeveloperBench(form);
   if (form.id === 'document-page-form') return openDocument({id:openedDocument.id,page:form.elements.page.value});
   if (['exercise-plan-form','exercise-session-form','exercise-nutrition-form'].includes(form.id)) return submitExercise(form);
   if (['medical-supply-search','medication-form','problem-report-form','clinical-model-form'].includes(form.id)) return void submitCareForm(form);
@@ -1897,7 +2011,9 @@ document.addEventListener('submit',async (event) => {
   if (form.id === 'chat-pain-form' && session) {
     const mode = form.dataset.mode;
     const latest = (mode === 'physical' ? healthChatTurns('physical') : chat).at(-1)?.bodyFollowUp;
-    if (latest?.field === 'intensity' && latest.id === form.dataset.record) return sendMessage(form.elements.rating.value,mode);
+    if (latest?.field === 'intensity' && latest.id === form.dataset.record) {
+      return sendMessage(event.submitter?.value === 'skip' ? 'Skip pain rating' : form.elements.rating.value,mode);
+    }
   }
   if (form.id === 'chat-form' || form.id === 'health-chat-form' && ['physical','mental'].includes(form.dataset.area)) {
     const deep = event.submitter?.value === 'deep';

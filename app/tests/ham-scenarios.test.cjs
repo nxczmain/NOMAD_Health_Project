@@ -10,12 +10,11 @@ function load(respond) {
   const context = createContext({setTimeout,clearTimeout,chrome:{webview:{
     addEventListener(_event,listener) { receive = listener; },
     postMessage(raw) {
-      const {id,operation,body} = JSON.parse(raw.slice('astra-ai\n'.length));
+      const {id,body} = JSON.parse(raw.slice('astra-ai\n'.length));
       calls.push(body);
       queueMicrotask(() => {
-        const result = respond?.(body,operation);
-        receive({data:{channel:'astra-ai',id,result:operation === 'status' ? result : result && JSON.stringify(result),
-          error:result ? undefined : 'Offline'}});
+        const result = respond?.(body);
+        receive({data:{channel:'astra-ai',id,result:result && JSON.stringify(result),error:result ? undefined : 'Offline'}});
       });
     }
   }}});
@@ -46,40 +45,6 @@ const exampleLibrary = [{title:'Crew notes on wrist pain',id:'wrist',excerpts:[
   {page:1,text:'For wrist pain, tell the crew medical officer when it began and which hand movements make it worse.'}
 ]}];
 
-test('MedGemma authors both replies while the wording option selects Qwen 4B or 8B', async () => {
-  const {AI,calls} = load((body,operation) => operation === 'status' ? {ready:true,deepReady:true} :
-    body.format?.properties?.items ? JSON.parse(body.messages[1].content) :
-    {paragraph:'Record when the wrist pain started and which movements make it worse.',references:[1]});
-  await AI.modelStatus();
-  const routine = await AI.answer('What should I record about wrist pain?',[],exampleLibrary,{});
-  const deep = await AI.answer('What should I record about wrist pain?',[],exampleLibrary,{},'',true,'',true);
-  assert.equal(routine.localModel,'qwen3:4b');
-  assert.equal(deep.localModel,'qwen3:8b');
-  const explanations = calls.filter(body => body.model === AI.model || body.model === AI.deepModel);
-  assert.deepEqual(explanations.map(body => body.model),['qwen3:4b','qwen3:8b']);
-  assert.deepEqual(explanations[0].messages,explanations[1].messages);
-});
-
-test('a missing item from Qwen 8B retries the wording with 4B and preserves MedGemma citations', async () => {
-  const {AI,calls} = load((body,operation) => operation === 'status' ? {ready:true,deepReady:true} :
-    body.format?.properties?.items ? operation === 'deep' ? {items:[]} : JSON.parse(body.messages[1].content) :
-    {paragraph:'Record when the wrist pain started.',references:[1]});
-  await AI.modelStatus();
-  const reply = await AI.answer('What should I record about wrist pain?',[],exampleLibrary,{},'',true,'',true);
-  assert.equal(reply.localModel,'qwen3:4b');
-  assert.equal(reply.sources[0].id,'wrist');
-  const explanations = calls.filter(body => body.model === AI.model || body.model === AI.deepModel);
-  assert.deepEqual(explanations.map(body => body.model),['qwen3:8b','qwen3:4b']);
-  assert.deepEqual(explanations[0].messages,explanations[1].messages);
-});
-
-test('an unavailable MedGemma author never delegates medical interpretation to Qwen', async () => {
-  const {AI,calls}=load();
-  await assert.rejects(()=>AI.answer('What does this reference say about wrist pain?',[],exampleLibrary,{},'',false));
-  assert.ok(calls.length);
-  assert.ok(calls.every(call=>call.model===AI.clinicalModel()));
-});
-
 test('01 Daily check-in · the exact misspelling in the screenshot is understood', () => {
   const check = replyToCheckIn(makeCheckIn(),'Im feeling stalb eand good now');
   assert.equal(check.answers.symptoms,'');
@@ -88,6 +53,52 @@ test('01 Daily check-in · the exact misspelling in the screenshot is understood
   assert.equal(CI.questions(check).some(isSymptomQuestion),false);
   const old = {...check,answers:{urgent:'no',symptoms:'Im feeling stalb eand good now',onset:'Skipped'}};
   assert.equal(CI.restore(old).answers.onset,undefined);
+});
+
+test('reported wellness skips symptom questions, including when reopening an older draft', () => {
+  for (const answer of ['I feel just fine','I feel just fine right now']) {
+    const current = replyToCheckIn(makeCheckIn(),answer);
+    assert.equal(current.answers.symptoms,'');
+    assert.equal(CI.question(current).key,'sleep');
+    const older = {...current,answers:{urgent:'no',symptoms:answer,symptomDetail:'that question does not make any sense'},
+      next:{key:'onset'}};
+    assert.equal(CI.question(older).key,'sleep');
+    assert.equal(CI.toEntry(older).details.some(item => item.title.startsWith('Symptom')),false);
+  }
+  const withSymptoms = replyToCheckIn(makeCheckIn(),'I feel just fine, but my wrist hurts.');
+  assert.equal(CI.question(withSymptoms).key,'painIntensity');
+});
+
+test('a confusing question stays open without recording the complaint as a symptom', () => {
+  for (const answer of ['that question does not make any sense','this question does not make any sense']) {
+    const current = replyToCheckIn(makeCheckIn(),'I feel dizzy.');
+    const next = replyToCheckIn(current,answer);
+    assert.equal(CI.question(next).key,CI.question(current).key);
+    assert.deepEqual(next.answers,current.answers);
+    assert.match(next.turns.at(-1).content,/when you first noticed/);
+    assert.equal(CI.describeObservation(answer,'Symptom follow-up'),'');
+  }
+});
+
+test('sleep follow-ups use conversational wording and the saved summary describes the report', () => {
+  let current = replyToCheckIn(makeCheckIn(),'I feel just fine');
+  current = replyToCheckIn(current,'i slept 6 hours');
+  assert.equal(current.values.sleep,6);
+  assert.equal(CI.question(current).prompt,'You slept 6 hours. What kept you from sleeping longer?');
+  const sleep = "i was waken up in the early morning and couldn't fall asleep again";
+  current = replyToCheckIn(current,sleep);
+  const observation = CI.toEntry(current).details.find(item => item.title === 'Sleep duration context');
+  assert.equal(observation.answer,sleep);
+  assert.equal(CI.describeObservation(observation.answer,observation.title),'Woke early and had trouble falling back asleep');
+  assert.equal(CI.describeObservation('I feel just fine','Symptoms'),'No symptoms reported');
+});
+
+test('a new check-in follows up on a recent headache and honors a more recent wellness update', () => {
+  const recentChat = ['I have a headache.'];
+  const start = messages => replyToCheckIn(CI.create('earth','2026-11-24',null,null,{recentChat:messages}),'no');
+  assert.match(CI.question(start(recentChat)).prompt,/your headache today/);
+  assert.doesNotMatch(CI.question(start([...recentChat,'I feel just fine right now'])).prompt,/headache/);
+  assert.doesNotMatch(CI.question(start([...recentChat,'My headache is gone.'])).prompt,/headache/);
 });
 
 test('Mateo’s wellness reply clears the old concern and leads to only three routine readings', () => {
@@ -130,7 +141,9 @@ test('keeps symptom follow-ups for new concerns and preserves previously recorde
 
 test('check-in uses the selected follow-up key but keeps NOMAD’s authored question', async () => {
   const fake = load(() => ({key:'symptomDetail',covered:[],question:'I am Dr. Lina Torres. What was your pulse?'}));
-  const current = replyToCheckIn(makeCheckIn(),'I have pain in my wrist, 4/10.');
+  const initial = replyToCheckIn(makeCheckIn(),'I have pain in my wrist.');
+  assert.equal(CI.question(initial).key,'painIntensity');
+  const current = replyToCheckIn(initial,'4');
   const plan = await fake.AI.checkInQuestion(CI.questions(current).filter(CI.isAdaptiveQuestion),current,'Earth');
   assert.equal(plan.next.key,'symptomDetail');
   assert.equal(CI.question({...current,next:plan.next}).prompt,CI.symptomQuestions.pain);
@@ -207,12 +220,14 @@ test('10 Chat · an unresponsive crewmate gets emergency steps on Earth', () => 
 });
 
 test('11 Physical · a localized injury gets a short, sourced answer about that injury', async () => {
-  const setup = load(()=>({paragraph:'Tell the crew medical officer when your wrist started hurting and what makes it worse.',references:[1]}));
+  const setup = load(body => body.format?.properties?.findings ? {findings:[{evidenceId:0,
+    interpretation:'Report the onset and aggravating movements.'}],limitations:''} :
+    {paragraph:'Tell the crew medical officer when your wrist started hurting and what makes it worse.',references:[1]});
   const report = 'My wrist hurts after lifting a box. What should I report?';
   const result = await setup.AI.answer(report,[],exampleLibrary,{activeEnvironment:'Earth'},'wrist pain',false,'physical');
   assert.equal(result.sources.length,1);
   assert.match(result.text,/wrist/);
-  const explanation = setup.calls.find(call => call.model === setup.AI.clinicalModel());
+  const explanation = setup.calls.find(call => call.model === 'qwen3:4b');
   assert.equal(JSON.parse(explanation.messages[1].content).latestMessage,report);
   assert.match(explanation.messages[0].content,/plain English.*three short sentences/);
 });

@@ -33,6 +33,12 @@ $interfaceFiles = @('index.html', 'style.css', 'assistant.js', 'check-in.js', 'c
 if (Test-Path -LiteralPath (Join-Path $app.FullName 'interface\exercise.js') -PathType Leaf) {
     $interfaceFiles += 'exercise.js'
 }
+foreach ($file in 'care-priority.js','crew-sos.js') {
+    if (Test-Path -LiteralPath (Join-Path $app.FullName "interface\$file") -PathType Leaf) { $interfaceFiles += $file }
+}
+if (Test-Path -LiteralPath (Join-Path $app.FullName 'interface\developer-tools.js') -PathType Leaf) {
+    $interfaceFiles += 'developer-tools.js'
+}
 if (Test-Path -LiteralPath (Join-Path $app.FullName 'interface\developer-config.js') -PathType Leaf) {
     $interfaceFiles += 'developer-config.js'
 }

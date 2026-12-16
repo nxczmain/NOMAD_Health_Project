@@ -217,6 +217,11 @@ dialog::backdrop{background:#17263c88}
 #problem-dialog .report-attachment{margin:0 0 12px}
 #problem-dialog .report-preview{display:block;width:auto;max-width:100%;max-height:150px;margin-top:6px;border:1px solid var(--line);border-radius:8px}
 #problem-dialog textarea{min-height:64px}
+.developer-details{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 12px;margin-block:12px}
+.developer-details dt{font-weight:650}.developer-details dd{margin:0;overflow-wrap:anywhere}
+.developer-passages{padding-inline-start:22px}.developer-passages li{margin-block:8px;overflow-wrap:anywhere}
+.developer-passages .compact{margin-inline-start:8px}.developer-passages p{margin-block:4px}
+.developer-text{white-space:pre-wrap;overflow-wrap:anywhere}
 dialog header{display:flex;align-items:start;justify-content:space-between;gap:10px;margin-bottom:14px}
 .markdown-reader{margin:0;font-size:.88rem}
 #toast:not(:empty){position:fixed;z-index:9;bottom:20px;right:20px;max-width:min(420px,90vw);padding:12px 16px;border-radius:10px;background:var(--nav);color:white;box-shadow:0 3px 20px #17263c33}
@@ -323,7 +328,9 @@ dialog{color:var(--ink);background:var(--white);max-height:calc(100vh - 34px);bo
 .vital-header{display:flex!important;align-items:center;gap:5px;min-height:21px}
 .vital strong{font-size:clamp(1.18rem,2.15vw,1.65rem);margin:1px 0 3px}
 .vital small{font-size:.74rem}
-.vital .baseline{margin-top:3px;color:var(--warn)}
+.vital.review{border-color:var(--warn)}
+.vital .baseline{display:flex;align-items:center;gap:4px;margin-top:5px;color:var(--warn);font-weight:700}
+.vital .baseline .icon{color:inherit;flex:none;width:13px;height:13px}
 .workflow{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:0}
 .workflow li{background:var(--paper);padding:0;border:1px solid var(--line);border-radius:13px;color:var(--muted);overflow:hidden}
 .workflow li.current{background:var(--light);color:var(--blue);border-color:var(--blue)}
@@ -566,3 +573,51 @@ canvas.ham-avatar { background:#daeae9 url("assets/ham.svg") center/cover no-rep
   .nomad-cover { min-height:160px; }
   .nomad-cover img { max-height:200px; }
 }
+
+.mast:has(#sos-launcher:not([hidden])){position:sticky;top:0;z-index:8}
+@media(max-width:720px){.mast:has(#sos-launcher:not([hidden])){height:58px}}
+.mast-actions{display:flex;align-items:center;gap:12px}
+#sos-launcher {
+  position:relative;
+  display:inline-grid;
+  place-items:center;
+  flex:none;
+  min-width:56px;
+  min-height:44px;
+  padding:0 12px;
+  border:1px solid color-mix(in srgb,var(--danger) 60%,var(--danger-bg));
+  border-radius:10px;
+  background:var(--danger-bg);
+  color:var(--danger);
+  font-size:.9rem;
+  font-weight:800;
+  line-height:1;
+  letter-spacing:.04em;
+  touch-action:none;
+  user-select:none;
+}
+#sos-launcher:is(:hover,.holding) {
+  border-color:var(--danger);
+  background:color-mix(in srgb,var(--danger-bg),var(--danger) 10%);
+}
+#sos-launcher.holding::after {
+  content:"";
+  position:absolute;
+  inset:auto 6px 4px;
+  height:2px;
+  border-radius:999px;
+  background:currentColor;
+  pointer-events:none;
+  transform:scaleX(0);
+  transform-origin:left;
+  animation:sos-hold 1s linear forwards;
+}
+@keyframes sos-hold{to{transform:scaleX(1)}}
+#sos-tray{position:fixed;top:76px;z-index:10;right:16px;width:min(360px,calc(100vw - 32px));max-height:64vh;overflow:auto;display:grid;gap:8px}
+#sos-tray[hidden]{display:none}
+.sos-card{border:2px solid #a62938;border-radius:12px;padding:12px 14px;background:var(--paper);color:var(--ink);box-shadow:0 6px 22px #17263c35}
+.sos-card h2{font-size:16px;margin:0 0 6px}.sos-card p{margin:0 0 8px;overflow-wrap:anywhere}
+.sos-incoming h2{color:#b41b34}[data-theme=dark] .sos-incoming h2{color:#ffadb5}
+.care-priority{display:inline-flex;width:max-content;max-width:100%;margin:4px 6px 4px 0;border:1px solid currentColor;border-radius:999px;padding:2px 8px;font-size:.72rem;font-weight:700}
+.priority-monitor{color:#185d50;background:#e7f8f1}.priority-review{color:#75470c;background:#fff2cb}.priority-immediate{color:#8b2133;background:#ffe8ea}
+@media(prefers-reduced-motion:reduce){#sos-launcher.holding::after{animation:none;transform:none;opacity:.65}}

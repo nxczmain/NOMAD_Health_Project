@@ -45,6 +45,22 @@ For a first run, follow the [quick-start tutorial](QUICKSTART.md) or browse the 
 2. Select **Report issue** in the lower-right corner while the problem is visible. The popup shows a screenshot of the NOMAD view at the time you clicked the button. Add a category, title and description, then select **Save report**.
 3. Use **Settings → Developer tools → Open reports folder** to find **NOMAD-Developer-Reports.html**. Every report and its screenshot go into this one file, under **Profile\DeveloperReports** in a portable installation. Review the screenshots before sharing the file.
 
+Find three local diagnostic tools in **Settings → Developer tools**.
+
+- **Response inspector** shows the latest Ham response from the current sign-in, including its route, next check-in question and any available source passages. Use **Inspect response** under a saved Ham reply to see its recorded **Medical interpreter** and **Reply model**.
+- **Test bench** runs report-based and custom check-in scenarios with synthetic input, previews keyword retrieval and can test a local model’s document answer without loading crew history.
+- **Library verifier** compares the bundled index to Ham’s active library, checks Markdown hashes and checks whether bundled PDFs and page images can be reached.
+
+## Crew SOS and care priorities
+
+NOMAD labels recorded concerns **Monitor**, **Medical review** or **Immediate help**. The labels indicate the urgency of attention. **Chat with Ham** stays available while an immediate incident pauses the routine check-in. Select **Mark as handled** to resume the saved check-in.
+
+1. Connect the crew terminals to the same IPv4 local network. Use the desktop application and sign into a crew profile on each terminal.
+2. Open **Settings → Crew SOS**. Generate a mission code on one terminal and enter that same code on the others. Enter a location if you want it included in alerts, then select **Connect SOS**.
+3. Hold **SOS** for one second to send. Each receiving terminal displays an in-app message with the sender and the **I’m responding** button. The sender sees delivery confirmation and any responding crew members.
+
+The network must allow traffic between the terminals on UDP port **47563**. If no delivery is confirmed, follow the mission’s alternate way to call for help. Verify delivery across the intended terminals during a planned test before relying on the channel.
+
 ## Troubleshooting
 
 | Symptom | What to check |

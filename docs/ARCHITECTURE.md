@@ -44,3 +44,5 @@ The two demo profiles are synthetic. Readings flagged for review in the demo use
 ## Run the regression tests
 
 From the repository root, run `node --test app/tests/*.test.cjs` with Node.js. See the [20 simulated Ham conversations](HAM-SIMULATIONS.md) for the case inputs and expected behavior.
+
+See [Ham search](HAM-SEARCH.md) for the search workflow. The Python scripts in `scripts/` maintain a local library with the installed `interface/` layout. The Windows build uses `app/desktop/BundleLibrary.ps1` to bundle the published library.

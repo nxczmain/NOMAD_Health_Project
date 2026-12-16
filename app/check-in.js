@@ -33,7 +33,7 @@
     mood: 'Is there anything you want the crew medical officer to know about how you are feeling?'
   };
   const measurementQuestions = {
-    sleep: 'Was the shorter sleep due to a schedule change, waking up, or difficulty falling asleep?',
+    sleep: 'What kept you from sleeping longer?',
     mood: 'Thanks for telling me. Is there anything from today you’d like to talk about?',
     glucose: 'When did you last eat relative to the glucose measurement?'
   };
@@ -54,7 +54,7 @@
     const clauses = wording.split(/[,!;\n]+|\.(?!\d)|\b(?:but|pero|and|y)\b/)
       .map(clause => clause.trim()).filter(Boolean);
     const better = /^(?:(?:i (?:feel|am)|im|feeling) (?:feeling )?|me siento |ya estoy )?(?:much |a lot |a little |mucho |bastante |un poco )?(?:better|mejor)(?: now| today| than yesterday| this morning| after (?:sleeping|resting)| hoy| que ayer| despues de (?:dormir|descansar))?(?: thanks| gracias)?$/;
-    const well = /^(?:(?:i (?:feel|am)|im) (?:feeling )?(?:fine|well|good|okay|ok|all right|alright)|(?:all|everything is) good|me siento bien|(?:ya )?estoy bien|todo bien)(?: (?:now|today|hoy|ahora|(?:(?:in|on) )?both (?:ways|respects|fronts))){0,2}(?: thanks| gracias)?$/;
+    const well = /^(?:(?:i (?:feel|am)|im) (?:feeling )?(?:just )?(?:fine|well|good|okay|ok|all right|alright)|(?:all|everything is) good|me siento bien|(?:ya )?estoy bien|todo bien)(?: (?:right now|now|today|hoy|ahora|(?:(?:in|on) )?both (?:ways|respects|fronts))){0,2}(?: thanks| gracias)?$/;
     const cleared = /^(?:no (?:more )?(?:new )?(?:symptoms|pain|headache|nausea|dizziness)(?: now| today| anymore)?|i (?:dont have|no longer have) (?:any |a )?(?:symptoms|pain|headache|nausea|dizziness)(?: now| anymore)?|(?:the |my )?(?:pain|headache|dizziness|nausea) is gone|ya no (?:me duele (?:la cabeza|el brazo|la pierna)|tengo (?:dolor|sintomas|mareos|nauseas))|sin (?:sintomas|molestias|dolor))$/;
     const reading = /^(?:i )?(?:(?:slept|dormi) (?:only |solo )?\d+(?:\.\d)? (?:hours?|horas?|h)(?: last night| anoche)?|(?:my |mi )?(?:pulse|pulso|heart rate) (?:is |was |es )?\d+ bpm|(?:my |mi )?(?:mood|animo) (?:is |was |es )?\d+\s*\/\s*10|(?:my |mi )?(?:glucose|glucosa|blood sugar) (?:is |was |es )?\d+\s*mg\s*\/\s*dl)$/;
     if (!clauses.length || !clauses.every(clause => better.test(clause) || well.test(clause) || cleared.test(clause) ||
@@ -70,7 +70,8 @@
     const routine = /^(?:just\s+)?(?:(?:the|a|my)\s+)?(?:(?:normal|routine|regular|daily)\s+)?check\s?in$|^(?:(?:solo|nomas)\s+)?(?:(?:el|un|la|una)\s+)?(?:(?:chequeo|registro|revision)(?:\s+(?:diari[oa]|habitual|normal|de rutina))?|(?:check\s?in)(?:\s+(?:normal|diario|de rutina))?)$/;
     const remainder = normalized.replace(denial,'');
     const improvement = /^(?:i(?: m)? (?:feel(?:ing)?|am) (?:much |a lot )?better|me siento (?:mucho |bastante )?mejor)(?: (?:(?:and |y )?(?:i slept well|i slept better|ya dormi bien|dormi bien)|now|today|ya))*(?: thanks| gracias)?$/;
-    return !!statusUpdate(text) || (denial.test(normalized) && !remainder) || routine.test(remainder) || improvement.test(normalized);
+    const sleptWell = /^(?:i slept (?:well|better)(?: last night)?|dormi (?:bien|mejor)(?: anoche)?)$/;
+    return !!statusUpdate(text) || (denial.test(normalized) && !remainder) || routine.test(remainder) || improvement.test(normalized) || sleptWell.test(normalized);
   }
 
   function restore(current) {
@@ -120,6 +121,15 @@
   function describeObservation(value, title = '') {
     const text = normalize(value);
     if (title === 'Pain intensity' && /^\d+$/.test(String(value))) return value+'/10';
+    if (title === 'Symptoms' && routineResponse(value)) return 'No symptoms reported';
+    const update = statusUpdate(value);
+    if (update) return update === 'well' ? 'Feeling well' : 'Feeling better';
+    if (title === 'Observations' && routineResponse(value)) return 'No additional notes';
+    if (unclearQuestion.test(text) && ['Symptom follow-up','Additional symptom context','Onset and course'].includes(title)) return '';
+    if (/^sleep duration context$/i.test(title) && /\b(?:woke|waken|waking)\b/.test(text) &&
+        /\b(?:couldnt|could not|cant|unable to) (?:fall|get) (?:back asleep|back to sleep|asleep again)\b/.test(text)) {
+      return /\b(?:early|morning)\b/.test(text) ? 'Woke early and had trouble falling back asleep' : 'Had trouble falling back asleep after waking';
+    }
     if (/^(?:today|yesterday|this (?:morning|shift|evening)|last night|hoy|ayer|\d+ (?:hours?|days?) ago)[.! ]*$/.test(text))
       return text.replace(/[.! ]+$/,'').replace(/^./,letter=>letter.toUpperCase());
     const patterns = [
@@ -131,14 +141,14 @@
       [/\b(?:havent slept well|have not slept well|poor sleep|slept poorly|trouble (?:sleeping|falling asleep|staying asleep)|didnt sleep well|no dormi bien)\b/,'Poor sleep reported'],
       [/\b(?:miss(?:ing)? (?:my|our) family|extrano a mi familia)\b/,'Missing family'],
     ];
-    if (/\b(?:no|denies|without|dont have|do not have)\b/.test(text)) return 'See original entry for the reported details';
+    if (/\b(?:no|denies|without|dont have|do not have)\b/.test(text)) return String(value).trim();
     const found = patterns.filter(([pattern])=>pattern.test(text)).map(([,description])=>description);
     if (found.length) return found.join(' · ');
     const topic = symptomTopic({answers:{symptoms:value}});
     const labels = {headache:'Headache',nausea:'Nausea',dizziness:'Dizziness',vision:'Vision changes',fatigue:'Fatigue',sleep:'Sleep concern',digestion:'Digestive concern',pain:'Pain',mood:'Mood concern',exposure:'Exposure concern'};
     if (title === 'Symptoms' && labels[topic]) return labels[topic]+' reported';
     if (/^sleep duration context$/i.test(title) && /^\d+(?:\.\d+)?$/.test(text)) return text+' h reported';
-    return 'See original entry for the reported details';
+    return String(value).trim();
   }
 
   function familySupport(value) {
@@ -156,6 +166,19 @@
       /\b(?:because|(?:since|after) (?:moving|switching|changing|leaving|starting)|i miss (?:having|seeing|talking|working|my|our)|porque|desde que (?:cambi[eé]|empec[eé]|dej[eé])|extra[ñn]o)\b/i.test(current.answers.symptoms);
   }
 
+  function earlierConcern(personal) {
+    const chat = personal.recentChat || [];
+    const cleared = chat.findLastIndex(content => {
+      const update = statusUpdate(content);
+      return update === 'well' || update === 'better' && /\b(?:gone|anymore|ya no)\b/.test(normalize(content));
+    });
+    const report = chat.slice(cleared + 1).findLast(content => !routineResponse(content) && !trainingScenario(content) &&
+      !asksQuestion(content) && /\b(?:i |im |my |me |tengo |siento )/.test(normalize(content)) &&
+      !/\b(?:no longer|dont have|do not have|not feeling|went away|is gone|ya no)\b/.test(normalize(content)) &&
+      symptomTopic({answers:{symptoms:content}}) !== 'general');
+    return report || (cleared < 0 && !routineResponse(personal.recentConcern) ? personal.recentConcern : '');
+  }
+
   function questions(current) {
     const {answers,values} = current;
     const personal = current.personal || {};
@@ -163,16 +186,20 @@
     if (!Object.hasOwn(answers,'urgent')) return [{key:'urgent',prompt:urgentPrompt,options:yesNo}];
     if (!Object.hasOwn(answers,'symptoms')) {
       const name = personal.name ? ', '+personal.name : '';
-      const earlier = personal.recentChat?.findLast(content => symptomTopic({answers:{symptoms:content}}) !== 'general' &&
-        !routineResponse(content) && !trainingScenario(content) && !content.includes('?'));
-      if (earlier) return [{key:'symptoms',prompt:'Earlier you said, “'+earlier+'” How are you feeling now?'}];
+      const earlier = earlierConcern(personal);
+      const topic = symptomTopic({answers:{symptoms:earlier}});
+      const followUp = {headache:'How’s your headache today?',nausea:'How are you feeling today after the nausea you mentioned?',
+        dizziness:'How has the dizziness been since we last talked?',sleep:'How have you slept since we last talked?'}[topic];
+      if (earlier && (topic === 'headache' || normalize(earlier) !== normalize(personal.recentConcern))) return [{key:'symptoms',
+        prompt:followUp || 'Earlier you said, “'+earlier+'” How are you feeling now?'}];
       const lastSleep = personal.recent?.sleep;
-      const context = personal.recentConcern ? ' Yesterday you mentioned «'+personal.recentConcern+'».' :
-        lastSleep != null && E.status(E.metricByKey('sleep'),lastSleep) === 'review' ? ' At your last check-in, you reported sleeping '+lastSleep+' h.' : '';
-      return [{key:'symptoms',prompt:'Hello'+name+'.'+context+' How are you feeling today, physically and emotionally?'}];
+      const context = earlier ? ' Yesterday you mentioned «'+earlier+'».' : '';
+      const sleptLittle = lastSleep != null && E.status(E.metricByKey('sleep'),lastSleep) === 'review';
+      return [{key:'symptoms',prompt:'Hello'+name+'.'+context+' '+(earlier ? 'How are you feeling now?' : sleptLittle ?
+        'At your last check-in, you said you slept '+lastSleep+' hours. How have you slept since then?' : 'How are you feeling today, physically and emotionally?')}];
     }
     const followups = [];
-    if (answers.symptoms && !(symptomTopic(current) === 'mood' && familySupport(answers.symptoms))) {
+    if (answers.symptoms && !routineResponse(answers.symptoms) && !(symptomTopic(current) === 'mood' && familySupport(answers.symptoms))) {
       const topic = current.topic || symptomTopic(current);
       const moodReason = moodReasonReported(current);
       const positionKnown = topic === 'dizziness' && /\b(?:when|after) i (?:stand|sit|move|turn|walk)|\b(?:cuando|al) (?:me )?(?:levant\w*|sent\w*|mov\w*)\b/i.test(answers.symptoms);
@@ -198,11 +225,13 @@
       const metric = E.metricByKey(key);
       if (!Object.hasOwn(answers,key)) readings.push({key,metric,prompt:metric.prompt,optional:true});
       if (E.status(metric,values[key]) === 'review' && !Object.hasOwn(answers,'context-'+key)) return [{
-        key:'context-'+key,optional:true,prompt:(key === 'mood' ? '' : 'I logged '+E.format(values[key])+' '+metric.unit+' for '+metric.label.toLowerCase()+'. ')+measurementQuestions[key]
+        key:'context-'+key,optional:true,prompt:(key === 'sleep' ? 'You slept '+E.format(values.sleep)+' hours. ' :
+          key === 'glucose' ? 'I logged '+E.format(values.glucose)+' '+metric.unit+' for glucose. ' : '')+measurementQuestions[key]
       }];
     }
     if (readings.length) return readings;
-    if (answers.symptoms && !Object.hasOwn(answers,'context') && (personal.changedEnvironment || symptomTopic(current) === 'exposure')) {
+    if (answers.symptoms && !routineResponse(answers.symptoms) && !Object.hasOwn(answers,'context') &&
+        (personal.changedEnvironment || symptomTopic(current) === 'exposure')) {
       return [{key:'context',prompt:E.environments[current.env].question,optional:true}];
     }
     if (!Object.hasOwn(answers,'note')) return [{key:'note',prompt:'Anything else you want to add before saving? You can attach a photo.',optional:true}];
@@ -418,10 +447,6 @@
     if (!skip && !raw && prompt.key !== 'note') throw new Error('Enter an answer or choose an option.');
     if (skip && !prompt.optional) throw new Error('Answer this question to continue.');
     let value = skip ? '' : raw;
-    if (prompt.range && !skip) {
-      if (!/^(?:10|[0-9])$/.test(raw)) throw new Error('Choose a pain rating from 0 to 10.');
-      value = Number(raw);
-    }
     const update = !skip && symptomFields.includes(prompt.key) ? statusUpdate(raw) : '';
     if (update) {
       const readings = embeddedReadings(raw);
@@ -440,6 +465,10 @@
       return {...updated,clarificationFor:prompt.key,acknowledgment:undefined,
         turns:[...current.turns,...asked,{role:'user',content:raw},
           {role:'assistant',content:explanation || 'Let’s answer your question before continuing the check-in.'}]};
+    }
+    if (prompt.range && !skip) {
+      if (!/^(?:10|[0-9])$/.test(raw)) throw new Error('Choose a pain rating from 0 to 10.');
+      value = Number(raw);
     }
     if (prompt.options && value) {
       const match = Object.keys(prompt.options).find(key => key === value.toLowerCase() || prompt.options[key].toLowerCase() === value.toLowerCase());
@@ -462,6 +491,7 @@
       const topic = symptomTopic({answers:{symptoms:value}});
       values.impact = value && !['mood','sleep'].includes(topic) ? 'mild' : 'none';
     }
+    if (prompt.key === 'note' && /^(?:no|none|nothing(?: else)?)[.! ]*$/.test(normalize(value))) value = '';
     if (prompt.key === 'urgent' && value !== 'no') values.impact = 'urgent';
     if (prompt.key === 'urgent' && value === 'no' && values.impact === 'urgent') delete values.impact;
     if (!measurementDeferred && (prompt.metric || ['context','note'].includes(prompt.key) ||
@@ -471,16 +501,19 @@
     }
     if (prompt.freeText && value && !Object.hasOwn(prompt.options,value)) delete values[prompt.key];
     const displayed = skip ? 'Skipped' : prompt.range ? value+'/10' : prompt.options?.[value] || (prompt.metric && (typeof value === 'number' || Array.isArray(value)) &&
-      !Object.keys(readings).length ? E.format(value)+' '+prompt.metric.unit : raw || 'No additional note');
+      !Object.keys(readings).length ? E.format(value)+(prompt.key === 'mood' ? ' / 10' : ' '+prompt.metric.unit) :
+        prompt.key === 'note' && !value ? 'No additional note' : raw);
     const answers = {...current.answers,...readings,...(measurementDeferred ? {} : {[prompt.key]:value})};
     const support = !skip && ['symptoms','context-mood','symptomDetail'].includes(prompt.key) ? familySupport(raw) : null;
     return {...current,next:undefined,clarificationFor:undefined,acknowledgment:undefined,values:{...values,...readings},answers,
       turns:[...current.turns,...asked,{role:'user',content:displayed},...(support ? [support] : [])]};
   }
 
+  const unclearQuestion = /^(?:(?:i (?:dont|do not) understand|im (?:not sure|confused) about) (?:this|that|the) question|(?:this|that|the|your) question (?:doesnt|does not) make (?:any )?sense)[.!? ]*$/;
+
   function asksQuestion(text) {
     const value = normalize(text).trim();
-    return /\?/.test(value) || /^(?:(?:what|why|how|when|where) (?:do|does|did|is|are|am|can|could|would|should|much|many|often|long|to|about|exactly|if)|can you|could you|do you mean|que significa|que quieres decir|como (?:puedo|se|debo)|por que|puedes explicar)\b/.test(value);
+    return unclearQuestion.test(value) || /\?/.test(value) || /^(?:(?:what|why|how|when|where) (?:do|does|did|is|are|am|can|could|would|should|much|many|often|long|to|about|exactly|if)|can you|could you|do you mean|que significa|que quieres decir|como (?:puedo|se|debo)|por que|puedes explicar)\b/.test(value);
   }
 
   function explainQuestion(prompt, text) {
@@ -492,16 +525,25 @@
       return 'I’m asking for your recorded '+prompt.metric.label.toLowerCase()+' in '+prompt.metric.unit+'. '+prompt.metric.prompt;
     }
     const explanations = {
+      urgent:'I’m checking whether you need immediate help before we continue.',
+      sleep:'An estimate is fine. Add up the hours you slept over the past day, even if you slept in more than one stretch.',
+      glucose:'If you measured your blood sugar, enter the number shown by the meter in mg/dL. You can skip it if you did not check.',
+      mood:'Choose a number for how you felt today. Use 1 for very low mood and 10 for very good mood.',
+      painIntensity:'Choose 0 if you have no pain or 10 for the strongest pain you can imagine.',
       onset:'I mean when you first noticed this change, such as today, yesterday or a few days ago.',
       impact:'I mean whether the symptom makes your usual tasks harder, or whether you need help now.',
       moodImpact:'I mean whether your mood has made it harder to focus, work or get through your usual duties.',
+      symptomDetail:'I’m asking whether you’ve noticed anything else about how you’re feeling. You can skip this question.',
+      symptomContext:'I’m asking for a bit more detail about what you noticed. You can skip this question.',
       'context-sleep':'I’m asking what affected your sleep, such as your schedule, waking during sleep or difficulty falling asleep.',
       symptoms:'You can describe physical symptoms, changes in sleep or how you feel emotionally.'
     };
+    if (unclearQuestion.test(value)) return explanations[prompt.key] || 'Let me clarify: '+prompt.prompt;
     return /\b(?:mean|explain|meaning|significa|explica|quieres decir)\b/.test(value) ? explanations[prompt.key] || '' : '';
   }
 
   function toEntry(current, previous) {
+    current = restore(current);
     const details = Object.entries(current.answers).flatMap(([key,value]) => {
       const title = detailTitles[key] ||
         (key.startsWith('context-') ? E.metricByKey(key.slice(8))?.label+' context' : '');

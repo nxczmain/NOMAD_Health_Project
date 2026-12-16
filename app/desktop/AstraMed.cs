@@ -12,7 +12,7 @@ using Microsoft.Web.WebView2.WinForms;
 
 [assembly: AssemblyTitle("NOMAD")]
 [assembly: AssemblyDescription("Astronaut health workstation")]
-[assembly: AssemblyVersion("3.2.3.0")]
+[assembly: AssemblyVersion("3.2.4.0")]
 
 internal static class Program
 {
@@ -52,6 +52,7 @@ internal sealed class MissionWindow : Form
     private readonly WebView2 view;
     private readonly Label status;
     private readonly LocalAi localAi = new LocalAi();
+    private readonly CrewSos crewSos = new CrewSos();
     private DeveloperReports developerReports;
     private readonly bool resetCrew;
     private SpeechSynthesizer speech;
@@ -203,6 +204,7 @@ internal sealed class MissionWindow : Form
         if (disposing)
         {
             localAi.Dispose();
+            crewSos.Dispose();
             if (speech != null) speech.Dispose();
         }
         base.Dispose(disposing);
@@ -298,6 +300,12 @@ internal sealed class MissionWindow : Form
         if (message.StartsWith(reportPrefix, StringComparison.Ordinal))
         {
             await developerReports.ReplyAsync(view.CoreWebView2, message.Substring(reportPrefix.Length));
+            return;
+        }
+        const string sosPrefix = CrewSos.Channel + "\n";
+        if (message.StartsWith(sosPrefix, StringComparison.Ordinal))
+        {
+            crewSos.Handle(view.CoreWebView2, message.Substring(sosPrefix.Length));
             return;
         }
         const string mailPrefix = "nomad-compose-mail\n";

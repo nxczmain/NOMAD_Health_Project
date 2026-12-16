@@ -21,6 +21,9 @@
   <script defer src="workspace.js"></script>
   <script defer src="care-ui.js"></script>
   <script defer src="exercise.js"></script>
+  <script defer src="developer-tools.js"></script>
+  <script defer src="care-priority.js"></script>
+  <script defer src="crew-sos.js"></script>
   <script defer src="app.js"></script>
 </head>
 <body>
@@ -35,11 +38,13 @@
   <div class="layout">
     <header class="mast">
       <strong class="brand" id="brand">NOMAD</strong>
-      <div id="mast-stage"></div>
+      <div class="mast-actions"><div id="mast-stage"></div>
+        <button id="sos-launcher" type="button" title="Hold for one second to send an SOS" aria-label="SOS. Hold for one second to call the crew" hidden>SOS</button></div>
     </header>
     <main id="main" tabindex="-1"></main>
   </div>
   <button id="developer-report-launcher" type="button" class="button primary" data-action="report-problem" hidden>Report issue</button>
+  <aside id="sos-tray" aria-label="Crew SOS" aria-live="assertive" hidden></aside>
   <div id="toast" role="status" aria-live="polite"></div>
   <dialog id="modal"></dialog>
   <dialog id="problem-dialog" aria-labelledby="problem-dialog-title"></dialog>

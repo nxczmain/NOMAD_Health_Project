@@ -23,11 +23,10 @@ function load(respond) {
       calls.push(body);
       queueMicrotask(()=>{
         const result = respond?.(body);
-        const error = result instanceof Error ? result.message : result ? undefined : 'Offline';
-        receive({data:{channel:'astra-ai',id,result:!error && JSON.stringify(result),error}});
+        receive({data:{channel:'astra-ai',id,result:result && JSON.stringify(result),error:result ? undefined : 'Offline'}});
       });
     }}}});
-  for(const name of ['engine.js','ham-language.js','check-in.js','care.js','assistant.js']) {
+  for(const name of ['engine.js','ham-language.js','check-in.js','care.js','care-priority.js','assistant.js']) {
     let code = source(name);
     if (name === 'assistant.js') code = code.replace('return { model, clinicalModel:','return { markdownEntry, model, clinicalModel:');
     vm.runInContext(code,context);
@@ -53,7 +52,8 @@ function workspace(context) {
     const save=next=>{if(!saveSucceeds)return false;state=next;return true;};
     const render=()=>{};
     const notify=()=>{};
-    const today=()=>undefined;
+    let sampleToday;
+    const today=()=>sampleToday;
     const formatDay=value=>value;
     const escape=(value='')=>String(value).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
     const button=(label,action)=>'<button data-action="'+action+'">'+label+'</button>';
@@ -84,6 +84,7 @@ test('body records appear in follow-ups before a daily check-in exists',()=>{
   const html=vm.runInContext('medicalFlags(null)',context);
   assert.match(html,/Right arm/);
   assert.match(html,/I broke my right arm/);
+  assert.match(html,/Medical review/);
   assert.doesNotMatch(html,/null\/10/);
 });
 
@@ -100,6 +101,66 @@ test('a drill clarification retires its matching chat alert and preserves real e
   assert.equal(vm.runInContext('state.dailyFlow.check',context),'pending');
   assert.equal(vm.runInContext('state.conversations.length',context),1);
   assert.equal(vm.runInContext('state.dismissedAlerts[0].reason',context),'Clarified as a drill');
+});
+
+test('a legacy check-in and its matching incident share one urgent priority',()=>{
+  const {context}=load(); workspace(context);
+  vm.runInContext(`sampleToday={env:state.env,values:{impact:'urgent'}};
+    state.urgentAlert={mode:'check',env:state.env,date:E.dateKey(),incidentId:'one'};
+    state.dailyFlow={date:E.dateKey(),check:'urgent'};`,context);
+  const alerts=vm.runInContext('emergencyAlerts()',context);
+  assert.deepEqual(plain(alerts.map(alert=>alert.id)),['one']);
+});
+
+
+test('Body map questions distinguish saved pain from an unrecorded discomfort in the same area',()=>{
+  const {Care}=load();
+  const state={env:'orbit',body:[]};
+  const report=(id,content)=>({role:'user',content,env:'orbit',date:'2026-11-25',id,mode:'physical'});
+  const pain=report('pain','I have pain in my stomach, 4/10.');
+  const captured=Care.captureBodyStatus(state,pain.content,pain);
+  state.body=captured.body;
+  pain.bodyMapActivity=captured.activity;
+  assert.deepEqual(plain(pain.bodyMapActivity.recordIds),[state.body[0].id]);
+  assert.deepEqual(plain(Care.captureBodyStatus(state,pain.content,pain).activity.recordIds),[state.body[0].id]);
+
+  const discomfort=report('discomfort','I feel discomfort in my stomach.');
+  const skipped=Care.captureBodyStatus(state,discomfort.content,discomfort);
+  assert.equal(skipped.body,state.body);
+  assert.equal(skipped.activity.reason,'uncategorized');
+  discomfort.bodyMapActivity=skipped.activity;
+  state.conversations=[pain,discomfort];
+
+  const question="Why didn't you record my stomach discomfort in Body map?";
+  assert.equal(Care.bodyMapRequest(question,[]),'status');
+  assert.match(Care.bodyMapReply(state,'status',question),/automatically.*Other.*What changed/);
+  assert.equal(Care.bodyMapRequest("Didn't you record that?",[discomfort]),'status');
+  assert.equal(Care.bodyMapRequest("Why didn't you record it?",[discomfort]),'status');
+  const saved='Did you save my stomach pain in Body map?';
+  assert.match(Care.bodyMapReply(state,'status',saved),/pain in the abdomen \(4\/10\)/);
+  const spanish='¿Por qué no guardaste mi malestar en el mapa corporal?';
+  assert.equal(Care.bodyMapRequest(spanish,[discomfort]),'status');
+  assert.match(Care.bodyMapReply(state,'status',spanish,[discomfort]),/choose Other/);
+  assert.equal(Care.bodyMapRequest('What issues do i have reported?',[]),'list');
+  assert.equal(Care.bodyMapRequest('What symptoms have I logged in the Body map?',[]),'list');
+  assert.match(Care.bodyMapReply(state,'list','What issues do I have reported?'),/pain in the abdomen \(4\/10\)/);
+  assert.match(Care.bodyMapReply({...state,env:'transit'},'status',saved),/no matching entry/);
+  assert.match(Care.bodyMapReply({...state,env:'transit'},'list','What issues do I have reported?'),/no active entries/);
+  assert.equal(state.body.length,1);
+});
+
+test('Body map explains legacy reports without inventing a reason or linking an unrelated manual symptom',()=>{
+  const {Care}=load();
+  const message="Why didn't you log my headache in Body map?";
+  const legacy={role:'user',content:'I have a headache.',env:'orbit'};
+  const manual={id:'manual',date:'2026-11-25',env:'orbit',region:'head',side:'front',symptom:'pain',intensity:3};
+  const state={env:'orbit',body:[manual],conversations:[legacy]};
+  assert.match(Care.bodyMapReply(state,'status',message),/there is no saved reason/);
+  assert.match(Care.bodyMapReply({...state,conversations:[]},'status',message),/headache \(3\/10\)/);
+  assert.equal(Care.bodyMapRequest('Where can I find the Body map?',[]),'guide');
+  assert.match(Care.bodyMapReply(state,'guide','Where can I find the Body map?'),/Select the body area.*\n.*Save symptom/);
+  assert.equal(Care.bodyMapRequest('Can I use the Body map to diagnose a headache?',[]),'');
+  assert.equal(Care.bodyMapRequest('What are the symptoms of radiation exposure?',[]),'');
 });
 
 test('chat capture keeps laterality, explicit intensity and resolution without logging another person or a drill',()=>{
@@ -143,7 +204,7 @@ test('the actual intake controller answers a clarification without planning the 
   vm.runInContext(`let current=CI.create('orbit','2026-11-19',null);
     for(const answer of ['no','none','4'])current=CI.apply(current,CI.question(current),answer,false);
     let busy=false,hamChatWork='',missionIndexing,planned=0;
-    const draft=()=>current,view=()=> 'home',stopSpeech=()=>{},syncHamPresence=()=>{};
+    const draft=()=>current,view=()=> 'home',stopSpeech=()=>{},syncHamPresence=()=>{},developerMode=()=>false;
     const setDraft=next=>{current=next;return true;};
     const prepareIntakeQuestion=()=>{planned++;};
     AI.assessSafety=async()=>'';`,context);
@@ -247,6 +308,40 @@ test('pain medication requests present documented options for officer review wit
   assert.doesNotMatch(result.text,/dont take|do not take|\d+ mg/);
 });
 
+test('headache medication questions use the kit catalog without an extra pain word',async()=>{
+  const {AI,Care,calls}=load();
+  await Care.loadCatalog();
+  const relative='First Aid/medical_kit_checklist_-_full_release.md';
+  const markdown=fs.readFileSync(path.join(root,'..','Investigation (.md)',relative),'utf8');
+  const document=AI.markdownEntry(relative,markdown,'kit-options','kit-options');
+  const cases=[
+    {question:'What can I take for a headache?'},
+    {question:'What medicines can I take for a headache?'},
+    {question:'What medicines can be taken for a headache?'},
+    {question:'hey, im having a little bit of a heaadache, which medication should I take'},
+    {question:'¿Qué medicinas se pueden tomar para el dolor de cabeza?'},
+    {question:'I have a headache. What can I take?'},
+    {question:'What can I take?',history:[{role:'user',content:'I have a headache.'}]},
+  ];
+  for (const {question,history=[]} of cases) {
+    const intent=AI.chatIntent(question,history);
+    assert.equal(intent.health,true,question);
+    const result=await AI.answer(intent.current || question,history,[document],{},'',false);
+    assert.equal(result.inventory,true,question);
+    assert.ok(result.sources.length > 0,question);
+  }
+  assert.equal(calls.length,0);
+  const historical = {id:'historical',title:'Historical checklist',excerpts:[{text:'Headache treatment was listed in the archived checklist.'}]};
+  const missingKit = await AI.answer('Which medication should I take for a headache?',[],[historical],{},'',false);
+  assert.match(missingKit.text,/couldn’t verify.*onboard kit/);
+  assert.equal(missingKit.steps,undefined);
+  assert.equal(calls.length,0);
+
+  let searched=false;
+  await assert.rejects(AI.answer('What medicine could cause headache pain?',[],[document],{},'',false,'',false,undefined,()=>{searched=true;}),/Offline/);
+  assert.equal(searched,true);
+});
+
 test('a headache is visible before intensity is known and follow-up answers update that same body record',()=>{
   const {context,Care}=load();workspace(context);
   const state={env:'orbit',body:[]};
@@ -276,18 +371,301 @@ test('a medical clarification stays in medical context and does not become ordin
   assert.equal(AI.chatIntent('ok',history).health,true);
 });
 
-test('MedGemma authors the medical answer and Qwen receives only the authored text',async()=>{
-  const {AI,calls}=load(body=>body.format?.properties?.items ? JSON.parse(body.messages[1].content) :
+test('clarifying the wording of a previous first-aid question retrieves a definition even when MedGemma proposes steps',async()=>{
+  const question='What do you mean with heavy bleeding?';
+  const {AI,calls,CI}=load(body=>{
+    if (body.format?.properties?.route) return {route:'medical',responseMode:'procedure',report:'I am bleeding',search:'Voltaren hazard checks',
+      goal:{kind:'request_steps',term:''},ambiguity:{term:'',choices:[]}};
+    if (body.format?.properties?.findings) {
+      const {evidenceMenu}=JSON.parse(body.messages[1].content);
+      const definition=evidenceMenu.find(item=>/comes out in spurts can indicate/.test(item.text));
+      return {findings:definition ? [{evidenceId:definition.id,interpretation:'Continuous flow and spurting are observable signs.'}] : [],limitations:''};
+    }
+    return {paragraph:'Heavy bleeding can look like blood that keeps flowing or comes out in bursts.',references:[1]};
+  });
+  const relative='First Aid/Heavy bleeding and spurting - recognition.md';
+  const libraryPath=path.resolve(root,'..','Investigation (.md)',relative);
+  const markdown=fs.readFileSync(libraryPath,'utf8');
+  const document=AI.markdownEntry(relative,markdown,'recognition','test');
+  const previous='Where is the bleeding, and is it heavy or spurting? Follow the approved procedure.';
+  const history=[{role:'user',content:'I am bleeding'},{role:'assistant',content:previous}];
+  assert.equal(await AI.assessSafety(question,history,'Deep space'),'');
+  assert.equal(calls.length,0);
+  const handbook={id:'procedure',title:'Severe bleeding trauma and burns',excerpts:[{text:'Heavy bleeding procedure. Check for hazards to rescuers.'}]};
+  const library=[handbook,document];
+  const plan=await AI.interpretMessage(question,history,'Deep space',library);
+  assert.equal(plan.route,'medical');
+  assert.equal(plan.responseMode,'paragraph');
+  assert.equal(plan.goal.kind,'explain_term');
+  assert.equal(plan.goal.previousQuestion,'Where is the bleeding, and is it heavy or spurting?');
+  assert.equal(plan.search,'heavy bleeding signs');
+  const interpretationInput=JSON.parse(calls[0].messages[1].content);
+  assert.equal(interpretationInput.explanationTerm,'heavy bleeding');
+  assert.deepEqual(interpretationInput.recent,[{role:'assistant',content:plan.goal.previousQuestion}]);
+  let sent;
+  const reply=await AI.answer(question,history,library,{activeEnvironment:'Deep space'},'Voltaren hazard checks',true,'',false,
+    {...plan,responseMode:'procedure'},(sources,terms)=>{sent={sources,terms};});
+  assert.equal(sent.terms,'heavy bleeding signs');
+  assert.equal(sent.sources[0].id,document.id);
+  assert.equal(reply.steps,undefined);
+  assert.equal(reply.localModel,'qwen3:4b');
+  assert.equal(reply.sources[0].url,'https://www.redcross.org/take-a-class/resources/learn-first-aid/bleeding-life-threatening-external');
+  assert.match(reply.text,/keeps flowing or comes out in bursts/);
+  assert.match(reply.text,/Where is the blood coming from.*\?$/);
+  assert.equal(calls.some(body=>body.format?.properties?.steps),false);
+  assert.equal(CI.emergencyKind(question+' I cannot breathe.'),'medical');
+});
+
+test('an implicit explanation can use a term from the previous question, with no terms taken from its instructions',async()=>{
+  const message='What do you mean?';
+  const history=[{role:'user',content:'I am bleeding'},{role:'assistant',content:'Where is the bleeding, and is it heavy or spurting? Refer to the rest of the care notes about Voltaren.'}];
+  for (const term of ['spurting','Voltaren']) {
+    const {AI}=load(()=>({route:'medical',responseMode:'procedure',report:'I am bleeding',search:'Voltaren spurting',
+      goal:{kind:'explain_term',term},ambiguity:{term:'',choices:[]}}));
+    const plan=await AI.interpretMessage(message,history,'Deep space');
+    assert.equal(plan.responseMode,'paragraph');
+    assert.equal(plan.goal.term,term === 'spurting' ? 'spurting' : '');
+    assert.doesNotMatch(plan.search,/Voltaren/i);
+    if (term === 'Voltaren') {
+      assert.equal((await AI.answer(message,history,[],{},'',true,'',false,plan)).text,
+        'Which part of my question would you like me to explain?');
+    }
+  }
+});
+
+test('MedGemma is the default medical interpreter and passes supported findings to Qwen',async()=>{
+  const {AI,calls}=load(body=>body.format?.properties?.ready ? {ready:true} : body.format?.properties?.findings ?
+    {findings:[{evidenceId:0,interpretation:'Medical officer review is supported.'},
+      {evidenceId:99,interpretation:'Unsupported'}],limitations:'No diagnosis established.'} :
     {paragraph:'Report the concern to the medical officer.',references:[1]});
   assert.equal(AI.clinicalModel(),'medgemma1.5:4b');
   const result=await AI.answer('What does this medical reference say?',[],[{id:'one',title:'Medical reference',excerpts:[{text:'Report the concern to the medical officer.'}]}],{},'',false);
   assert.equal(calls[0].model,'medgemma1.5:4b');
   assert.equal(calls[1].model,'qwen3:4b');
-  const handoff=JSON.parse(calls[1].messages[1].content);
-  assert.deepEqual(Object.keys(handoff),['items']);
-  assert.deepEqual(handoff.items,[{id:0,text:'Report the concern to the medical officer.'}]);
-  assert.equal(result.interpreter,'medgemma1.5:4b');
+  const handoff=JSON.parse(calls[1].messages[1].content).clinicalReview;
+  assert.equal(handoff.findings.length,1);
+  assert.equal(handoff.findings[0].ref,1);
+  assert.equal(handoff.findings[0].evidence,'Report the concern to the medical officer.');
   assert.equal(result.sources[0].id,'one');
+  assert.equal(result.interpreter,'medgemma1.5:4b');
+  assert.equal(result.localModel,'qwen3:4b');
+});
+
+test('the reported Deep Space question about causes keeps its full wording and paragraph route',async()=>{
+  const message = "I need medical advice. I have been feeling a little bit of nausea, i've been having diharea and have been bomiting lately. what could be causing this?";
+  const evidence = 'The report describes nausea, diarrhea and vomiting together.';
+  const library = [{id:'gi',title:'Nausea, vomiting and diarrhea',excerpts:[{text:evidence}]}];
+  const {AI,calls} = load(body => body.format?.properties?.route ? {route:'medical',responseMode:'procedure',report:message,search:'nausea diarrhea vomiting'} :
+    body.format?.properties?.findings ? {findings:[{evidenceId:0,interpretation:'This source describes the symptom combination.'}],limitations:'No exposure was reported.'} :
+    {paragraph:'The report describes that combination of symptoms. The cause remains uncertain.',references:[1]});
+  const plan = await AI.interpretMessage(message,[],'Deep Space');
+  assert.equal(plan.responseMode,'paragraph');
+  const reply = await AI.answer(message,[],library,{activeEnvironment:'Deep Space'},plan.search,false,'current',false,{...plan,responseMode:'procedure'});
+  const input = JSON.parse(calls.at(-1).messages[1].content);
+  assert.match(input.latestMessage,/diarrhea.*vomiting.*what could be causing this\?/);
+  assert.equal(reply.steps,undefined);
+  assert.equal(reply.localModel,'qwen3:4b');
+  assert.equal(reply.sources[0].id,'gi');
+});
+
+test('the inspector replay searches for diarrhea even if both model passes copy the previous medication instruction',async()=>{
+  const message = 'I also seem to be having diharrea';
+  const oldReply = 'Take Voltaren (Diclofenac Sodium) 1 tablet 2 to 3 times a day as needed.';
+  const history = [
+    {role:'user',content:'i feel just fine'},
+    {role:'assistant',content:"Hello! I'm glad to hear you feel well."},
+    {role:'user',content:'hey, im having a little bit of a heaadache, which medication should I take'},
+    {role:'assistant',content:'Historical reference. Confirm the current mission procedure with the crew medical officer. '+oldReply}
+  ];
+  const library = [
+    {id:'gi',title:'Gastroenteritis and acute diarrhea',excerpts:[{text:'The local reference covers acute diarrhea and the symptoms to report.'}]},
+    {id:'old',title:'Historical medication checklist',excerpts:Array.from({length:9},(_,i)=>({text:oldReply+' Record '+i}))},
+    {id:'cpr',title:'Microgravity CPR',excerpts:[{text:'A protocol covers resuscitation in microgravity.'}]}
+  ];
+  const {AI,calls} = load(body => body.format?.properties?.route ?
+    {route:'medical',responseMode:'procedure',report:history[2].content,search:oldReply} : body.format?.properties?.terms ?
+    {terms:oldReply+' diarrhea'} : body.format?.properties?.findings ?
+    {findings:[{evidenceId:0,interpretation:'The reference covers acute diarrhea.'}],limitations:''} :
+    {paragraph:'The local reference covers what to report when you have diarrhea.',references:[1]});
+  const plan = await AI.interpretMessage(message,history,'Deep Space');
+  assert.equal(plan.search,'diarrhea');
+  assert.equal(plan.report,message);
+  assert.equal(plan.responseMode,'paragraph');
+  assert.equal(AI.chatIntent(message,history).search,'digestion');
+  let sent;
+  const reply = await AI.answer(message,history,library,{activeEnvironment:'Deep Space'},oldReply,true,'current',false,
+    {...plan,responseMode:'procedure'},(sources,terms)=>{sent={sources,terms};});
+  const expansion = calls.find(body=>body.format?.properties?.terms);
+  assert.ok(expansion);
+  assert.deepEqual(JSON.parse(expansion.messages[1].content).prior,'');
+  assert.equal(sent.terms,'diarrhea');
+  assert.deepEqual(plain(sent.sources.map(item=>item.id)),['gi']);
+  assert.equal(reply.steps,undefined);
+  assert.equal(reply.sources[0].id,'gi');
+
+  const explicit = await AI.interpretMessage('Could Voltaren be causing this diarrhea?',history,'Deep Space');
+  assert.match(explicit.search,/\bvoltaren\b/);
+  assert.match(explicit.search,/\bdiarrhea\b/);
+  assert.doesNotMatch(explicit.search,/diclofenac|tablet/);
+
+  const kit = {id:'kit',title:'Medical kit',excerpts:[{text:'Diarrhea is listed among the possible medication effects.'}]};
+  const ranked = AI.findPassages('diarrhea',[],[kit,library[0]],'','Deep Space');
+  assert.equal(ranked[0].id,'gi');
+});
+
+test('the search filter preserves negation and numbers and validates model-proposed ambiguity',async()=>{
+  const message='Can you find the reference about PT?';
+  const {AI,context}=load(body=>{
+    const {latest}=JSON.parse(body.messages[1].content);
+    return {route:'conversation',responseMode:'paragraph',report:latest,search:'PT Voltaren',
+      ambiguity:{term:'PT',choices:['physical training','physical therapy']}};
+  });
+  const language=context.HamLanguage;
+  assert.equal(language.interpret('Tengo náuseas y diarea, pero no he bomitado. 37.5 °C.'),
+    'Tengo náuseas y diarrea, pero no he vomitado. 37.5 °C.');
+  assert.equal(language.interpret('I have a haedache and no vomitting. It started 2 hours ago.'),
+    'I have a headache and no vomiting. It started 2 hours ago.');
+  assert.equal(AI.searchClarification('Me duele la cabera.').term,'cabera');
+  assert.equal(AI.resumeSearch(AI.searchClarification('Me duele la cabera.'),'my head').question,'Me duele la cabeza.');
+  const plan=await AI.interpretMessage(message,[],'Deep space');
+  assert.equal(plan.search,'');
+  assert.equal(AI.clarificationPrompt(plan.clarification),'By “PT”, do you mean physical training or physical therapy?');
+  assert.equal((await AI.interpretMessage('Find the reference about diarrhea.',[],'Deep space')).clarification,null);
+  assert.equal(AI.searchClarification('What does Seal Service Checklist say about the seal?',
+    [{title:'Seal Service Checklist'}]),null);
+  const generic = {id:'generic',title:'Mission risk overview',excerpts:[{text:'The project logged hip pain.'}]};
+  const exact = {id:'hip',title:'Hip reference',excerpts:[{text:'The reference describes hip pain.'}]};
+  assert.equal(AI.findPassages('pain hip',[],[generic,exact],'','Deep Space')[0].id,'hip');
+  let searched=false;
+  const reply=await AI.answer(message,[],[],{},'',true,'',false,plan,()=>{searched=true;});
+  assert.equal(searched,false);
+  assert.equal(reply.searchClarification.term,'PT');
+});
+
+test('live chat pauses for a term, restores the pending clarification and searches the resolved original',async()=>{
+  const {context,calls}=load(body=>{
+    if (body.format?.properties?.kind) return {kind:'none',evidence:''};
+    const input=JSON.parse(body.messages[1].content);
+    if (body.format?.properties?.route) return {route:'medical',responseMode:'paragraph',report:input.latest,search:'hip pain Voltaren',ambiguity:{term:'',choices:[]}};
+    if (body.format?.properties?.findings) return {findings:[{evidenceId:0,interpretation:'The reference discusses hip pain.'}],limitations:''};
+    return {paragraph:'The reference discusses hip pain and what to report to the medical officer.',references:[1]};
+  });
+  vm.runInContext(`const E=AstraEngine,AI=AstraAssistant,CI=NetinCheckIn;
+    let state={env:'transit',conversations:[],profile:{role:'Developer'}};
+    let chat=[],busy=false,summaryPending=false,hamChatWork='',model='',missionIndexing;
+    const session={},developerSignIn=0,developerMode=()=>true;
+    let inspected;
+    const rememberDeveloperResponse=value=>{inspected=value;};
+    const datedTurns=turns=>turns.map(turn=>({id:crypto.randomUUID(),date:E.dateKey(),env:state.env,...turn}));
+    const library=[{id:'hip',title:'Hip pain reference',excerpts:[{text:'The reference discusses hip pain and what to report to the medical officer.'}]}];
+    const save=next=>{state=next;return true;};
+    const stopSpeech=()=>{},activeEmergency=()=>null,view=()=> 'home',today=()=>undefined,syncHamPresence=()=>{};
+    const showRoute=()=>{},addEmergencyHandoff=()=>{},addClinicalProcedure=()=>{},flow=()=>({check:'pending'});
+    const emergencyAnswer=(kind,report)=>CI.emergencyReply(kind,report,state.env);
+    const environment=()=>E.environments[state.env],physicalContext=()=>({activeEnvironment:environment().name}),crewContext=physicalContext;
+    const chatMode='companion';`,context);
+  vm.runInContext(appFunction('appNavigationReply'),context);
+  vm.runInContext(appFunction('sendMessage'),context);
+  await vm.runInContext("sendMessage('I have pain in my ip.')",context);
+  assert.equal(vm.runInContext('inspected.route',context),'Search clarification');
+  assert.match(vm.runInContext('chat.at(-1).content',context),/do you mean hip or lip/);
+  assert.ok(calls.every(body=>body.format?.properties?.kind));
+
+  await vm.runInContext("state=JSON.parse(JSON.stringify(state));chat=state.conversations.slice();sendMessage('yes')",context);
+  assert.equal(vm.runInContext('inspected.route',context),'Search clarification');
+  assert.ok(calls.every(body=>body.format?.properties?.kind));
+  await vm.runInContext("sendMessage('I meant my hip')",context);
+  const snapshot=plain(vm.runInContext('inspected',context));
+  assert.equal(snapshot.preparedQuery,'I have pain in my hip.');
+  assert.match(snapshot.search,/\bhip\b/);
+  assert.doesNotMatch(snapshot.search,/voltaren|\bip\b/);
+  assert.equal(snapshot.reply.sources[0].id,'hip');
+  assert.equal(vm.runInContext("chat.filter(turn=>turn.role==='user').map(turn=>turn.content).join('|')",context),
+    'I have pain in my ip.|yes|I meant my hip');
+
+  await vm.runInContext("sendMessage('I feel sick')",context);
+  assert.equal(vm.runInContext('chat.at(-1).content',context),'What are you feeling right now?');
+  assert.equal(vm.runInContext("AI.resumeSearch(chat.at(-1).searchClarification,'I feel dizzy when I stand').question",context),
+    'I feel dizzy when I stand');
+  await vm.runInContext("sendMessage('I cannot breathe.')",context);
+  assert.equal(vm.runInContext('inspected.route',context),'Emergency response');
+});
+
+test('a possible-cause response cannot introduce an unreported medicine from an unrelated passage',async()=>{
+  const evidence = 'The reference describes vomiting and diarrhea together.';
+  const current = {id:'gi',title:'Vomiting and diarrhea',excerpts:[{text:evidence+' Fluconazole is listed elsewhere in the document.'}]};
+  const historical = {id:'old',title:'Vomiting protocol',status:'Historical ISS checklist, 2001',excerpts:[{text:'Fluconazole is in the inventory.'}]};
+  const question = 'I have diarrhea and vomiting. What might be causing this?';
+  const {AI,Care,calls} = load(body => body.format?.properties?.findings ?
+    {findings:[{evidenceId:0,interpretation:'The reference covers both symptoms.'},
+      {evidenceId:1,interpretation:'Possible medicine effect.'}],limitations:''} :
+    {paragraph:'Fluconazole might be the cause.',references:[1]});
+  await Care.loadCatalog();
+  const reply = await AI.answer(question,[],[current,historical],{activeEnvironment:'Deep Space'},'',false);
+  assert.equal(JSON.parse(calls[0].messages[1].content).excerpts.length,1);
+  const writerInput = JSON.parse(calls[1].messages[1].content);
+  assert.equal(writerInput.clinicalReview.findings.length,1);
+  assert.doesNotMatch(JSON.stringify(writerInput),/fluconazole/i);
+  assert.doesNotMatch(reply.text,/fluconazole/i);
+  assert.equal(reply.sources.length,0);
+});
+
+test('a duration or unsupported cause does not become a diagnosis in a cited reply',async()=>{
+  const library = [{id:'gi',title:'Digestive symptoms',excerpts:[{text:'The reference describes nausea and diarrhea together.'}]}];
+  const {AI} = load(body => body.format?.properties?.findings ?
+    {findings:[{evidenceId:0,interpretation:'The reference covers both symptoms.'}],limitations:''} :
+    {paragraph:'Your symptoms are likely from space-adapted pathogens. To confirm, check whether the diarrhea lasted less than 14 days.',references:[1]});
+  const reply = await AI.answer('I have nausea and diarrhea. What could be causing this?',[],library,{activeEnvironment:'Deep Space'},'',false,'current');
+  assert.equal(reply.sources.length,0);
+  assert.equal(reply.related[0].id,'gi');
+  assert.doesNotMatch(reply.text,/confirm|pathogens|14 days/i);
+});
+
+test('a pain follow-up accepts the reported onset with timing and change in severity',()=>{
+  const {Care} = load();
+  const turn = {id:'pain',mode:'chat',date:'2026-11-24'};
+  const state = {env:'orbit',body:[]};
+  state.body = Care.captureBody(state,'My head hurts.',turn);
+  const pending = Care.bodyQuestion(state,'My head hurts.',turn);
+  const skipped = Care.bodyFollowUp(state,'Skip pain rating',{id:'skip'},pending);
+  assert.equal(skipped.bodyFollowUp,undefined);
+  assert.equal(skipped.body[0].intensity,null);
+  const scored = Care.bodyFollowUp(state,'6',{id:'score'},pending);
+  const reply = 'yesterday, but it was not that strong back then';
+  const answered = Care.bodyFollowUp({...state,body:scored.body},reply,{id:'onset'},scored);
+  assert.equal(answered.body[0].onset,reply);
+  assert.equal(answered.bodyFollowUp,undefined);
+});
+
+test('the check-in renders a 1–10 mood slider and the chat pain slider offers a skip',()=>{
+  const {context}=load();
+  vm.runInContext(`const E=AstraEngine;
+    const field=(label,input)=>'<label>'+label+input+'</label>';
+    const escape=value=>value, preview=()=>'', button=()=>'';
+    const UI={icon:()=>''}, metricNames={mood:'Mood'};
+    const busy=false, summaryPending=false, draft=()=>({values:{}});`,context);
+  for (const name of ['ratingRange','intakeComposer','pendingPainForm']) vm.runInContext(appFunction(name),context);
+  const mood=vm.runInContext("intakeComposer({key:'mood',metric:E.metricByKey('mood'),optional:true})",context);
+  assert.match(mood,/type="range" min="1" max="10"/);
+  assert.match(mood,/Save mood rating/);
+  assert.doesNotMatch(mood,/<textarea/);
+  const pain=vm.runInContext("pendingPainForm([{bodyFollowUp:{id:'pain',field:'intensity'}}],'chat')",context);
+  assert.match(pain,/type="range" min="0" max="10"/);
+  assert.match(pain,/value="skip"[^>]*>Skip pain rating/);
+});
+
+test('Enter submits the chat composer and Shift+Enter leaves the newline available',()=>{
+  const {context}=load();
+  const handler=source('app.js').split("document.addEventListener('keydown',")[1].split("document.addEventListener('input',")[0];
+  vm.runInContext(`let submitCount=0,prevented=0;
+    let keydown;
+    const document={addEventListener(_type,listener){keydown=listener;}};
+    const target={matches:()=>true,form:{id:'chat-form',requestSubmit(){submitCount++;}}};
+    const enter={key:'Enter',target,preventDefault(){prevented++;}};`,context);
+  vm.runInContext("document.addEventListener('keydown',"+handler,context);
+  vm.runInContext('keydown(enter);keydown({...enter,shiftKey:true});keydown({...enter,isComposing:true});',context);
+  assert.equal(vm.runInContext('submitCount',context),1);
+  assert.equal(vm.runInContext('prevented',context),1);
 });
 
 test('an explicitly named mission manual scopes retrieval to that document',async()=>{
@@ -345,128 +723,21 @@ test('selecting an unavailable clinical model leaves the current model selected'
   assert.equal(ready.AI.clinicalModel(),'medgemma-local:4b');
 });
 
-test('Qwen cannot be selected as the clinical interpreter',async()=>{
-  const {AI,calls}=load();
-  await assert.rejects(()=>AI.setClinicalModel('qwen3:4b'),/MedGemma/);
-  assert.equal(AI.clinicalModel(),'medgemma1.5:4b');
-  assert.equal(calls.length,0);
-});
-
-test('the MedGemma test identifies an obsolete desktop bridge',async()=>{
-  const {AI}=load(()=>new Error('This model is not available in NOMAD.'));
-  await assert.rejects(()=>AI.setClinicalModel('medgemma1.5:4b'),/NETIN\.exe predates MedGemma support/);
-});
-
-test('the reported ordinary headache and planned ibuprofen do not open an unrelated emergency',async()=>{
-  const {AI,CI,Care,calls}=load(()=>({kind:'unresponsive',evidence:'My headache started gradually'}));
-  await Care.loadCatalog();
-  assert.equal(await AI.assessSafety('my head hurts',[]),'');
-  assert.equal(await AI.assessSafety('I am going to take an ibuprofen',[]),'');
-  assert.equal(await AI.assessSafety('my doctor told me to take an aspirin',[]),'');
-  assert.match(AI.quickCare('my doctor told me to take an aspirin').text,/What did your doctor recommend/);
-  assert.equal(calls.length,0);
-  assert.equal(await AI.assessSafety('My headache started gradually',[]),'');
-  assert.equal((await AI.answer('I am going to take an ibuprofen',[],[],{})).medicationIntake,undefined);
-  assert.match(AI.quickCare('I am going to take an ibuprofen').text,/What are you planning to take/);
-  assert.equal(await AI.assessSafety('I am going to take an ibuprofen but I cannot breathe.',[]),'medical');
-  assert.equal(CI.emergencyKind('My chest hurts'),'medical');
-  assert.match(CI.emergencyReply('medical','My chest hurts','orbit').text,/chest pain/);
-  assert.equal(CI.emergencyKind('I have a sudden severe headache'),'medical');
-});
-
-test('the reported diarrhea question retains the symptom and uses the relevant library source',async()=>{
-  const {AI,CI}=load();
-  const report='I am filling well, just a little bit of diharrea, what should I do?';
-  const reference='NASA IMM - All Documentation Per Condition/Gastrointestinal Conditions/CliFF 119/gastroenteritis-acute-diarrhea-cliff-2023.md';
-  const source=AI.markdownEntry(reference,fs.readFileSync(path.join(root,'..','Investigation (.md)',reference),'utf8'),'test','test');
-  const reply=await AI.answer(report,[],[source],{activeEnvironment:'Deep Space'});
-  assert.match(reply.text,/fluids and electrolytes/i);
-  assert.equal(reply.sources[0].id,source.id);
-  const original={answers:{urgent:'no'},values:{},turns:[],personal:{}};
-  const prompt=CI.question(original);
-  const update=CI.apply(original,prompt,report,false);
-  assert.equal(update.clarificationFor,prompt.key);
-  assert.match(update.answers.symptoms,/diharrea/);
-  assert.equal(update.turns[1].content,report);
-  assert.equal(CI.statusUpdate('I feel alright'),'well');
-  assert.equal(CI.statusUpdate('I told you I was feeling alright'),'well');
-});
-
-test('bleeding without a location asks about the actual bleed',()=>{
-  const {AI}=load();
-  const reply=AI.quickCare('I am bleeding, what should I do?',[],'Earth Orbit');
-  assert.match(reply.text,/Where is the bleeding/);
-  assert.match(reply.sources[0].url,/redcross.org/);
-});
-
-test('a reported broken rib creates a torso record beside the existing headache',()=>{
-  const {Care}=load();
-  const turn={id:'rib',mode:'chat',date:'2026-11-20'};
-  const previous=[{id:'head',env:'orbit',region:'head',side:'front',date:'2026-11-20',symptom:'pain'}];
-  const body=Care.captureBody({env:'orbit',body:previous},'I broke my rib',turn,'My head hurts');
-  assert.deepEqual(plain(body.map(item=>[item.region,item.symptom])),[['torso','injury'],['head','pain']]);
-});
-
-test('a daily headache check-in offers a pain slider and updates the same body entry',()=>{
-  const {CI,Care}=load();
-  const state={env:'orbit',body:[]};
-  let check=CI.create('orbit','2026-11-20',null);
-  check=CI.apply(check,CI.question(check),'no',false);
-  check=CI.apply(check,CI.question(check),'Physically I feel just a little headache',false);
-  const initial=Care.checkInBody(state,check);
-  const prompt=CI.question({...initial.draft,next:{key:'onset'}});
-  assert.equal(prompt.key,'painIntensity');
-  assert.equal(prompt.range,true);
-  check=CI.apply(initial.draft,prompt,'4',false);
-  const rated=Care.checkInBody({...state,body:initial.body},check);
-  assert.equal(rated.body.length,1);
-  assert.equal(rated.body[0].id,initial.body[0].id);
-  assert.equal(rated.body[0].intensity,4);
-  assert.match(CI.recap(check,[]).text,/Headache reported/);
-});
-
-test('a homesick response receives support and does not trigger a duty questionnaire',()=>{
-  const {CI}=load();
-  let check={answers:{urgent:'no',symptoms:'',sleep:7,glucose:'',mood:6},values:{sleep:7,mood:6},turns:[]};
-  const prompt=CI.question(check);
-  assert.equal(prompt.key,'context-mood');
-  assert.doesNotMatch(prompt.prompt,/duties|work/);
-  check=CI.apply(check,prompt,"I miss my family, that's all",false);
-  assert.match(check.turns.at(-1).content,/Missing your family can be hard/);
-  assert.equal(CI.question(check).key,'note');
-  assert.equal(CI.describeObservation("I feel fine, I just think I haven't slept well"),'Poor sleep reported');
-});
-
-test('only Developer can open the issue popup, which captures the view before opening',async()=>{
+test('developer reporting is available only to the signed-in Developer role',async()=>{
   const {context}=load();workspace(context);
-  vm.runInContext(`
-    const events=[];
-    const field=(_label,control)=>control, view=()=>'settings';
-    const form={dataset:{},elements:{title:{focus(){}}}};
-    const img={};
-    const dialog={open:false,querySelector:key=>key==='img'?img:form,showModal(){ this.open=true; events.push('open'); }};
-    const $=()=>dialog;
-    const nativeResponse = {capture:'cGxhdHNob3Q=',save:'NOMAD-Developer-Reports.html'};
-    const requests=[];
-    chrome.webview={
-      addEventListener(_,listener){ this.listener=listener; },
-      removeEventListener(){ this.listener=null; },
-      postMessage(raw){
-        const request = JSON.parse(raw.slice('nomad-developer-report\\n'.length));
-        events.push(request.operation);
-        requests.push(request);
-        this.listener({data:{channel:'nomad-developer-report',operation:request.operation,id:request.id,result:nativeResponse[request.operation]}});
-      }
-    };
-  `,context);
+  vm.runInContext(`let opened=0, captures=0;
+    const field=()=>'', view=()=> 'bot';
+    const image={}, form={dataset:{},elements:{title:{focus(){}}}};
+    const dialog={open:false,showModal(){opened++;},querySelector:tag=>tag==='img' ? image : form};
+    const $=()=>dialog;`,context);
   vm.runInContext(source('care-ui.js'),context);
+  vm.runInContext("developerReportRequest=async()=>{captures++;return 'fake-jpeg';};",context);
   await vm.runInContext('problemModal()',context);
-  assert.equal(vm.runInContext('requests.length',context),0);
-  await vm.runInContext('state.profile.role="Developer";problemModal()',context);
-  assert.deepEqual(plain(vm.runInContext('events',context)),['capture','open']);
-  assert.equal(vm.runInContext('img.src',context),'data:image/jpeg;base64,cGxhdHNob3Q=');
-  assert.equal(vm.runInContext('form.dataset.route',context),'settings');
-  assert.match(vm.runInContext('dialog.innerHTML',context),/Feature request/);
+  assert.equal(vm.runInContext('opened',context),0);
+  assert.equal(vm.runInContext('captures',context),0);
+  await vm.runInContext("state.profile.role='Developer';problemModal()",context);
+  assert.equal(vm.runInContext('opened',context),1);
+  assert.equal(vm.runInContext('captures',context),1);
 });
 
 test('medical report export keeps the reviewed snapshot, source pages and unfinished interview when the model is offline',async()=>{

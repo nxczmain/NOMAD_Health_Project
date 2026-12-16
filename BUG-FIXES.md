@@ -135,6 +135,13 @@ Dates follow the project’s local time in Hermosillo.
 
 [Repository homepage update](https://github.com/nxczmain/NOMAD_Health_Project/commit/d4dba19)
 
+### December 16, 2026 · NOMAD v3.2.4
+
+- Ham validates document search terms against the current message. It corrects clear typos, asks about ambiguous words and retrieves definitions when the astronaut asks what a term means.
+- Chat and Physical Health can look up symptoms recorded in Body map for the active profile and mission stage. Care priorities appear in the chat and in saved records.
+- The hold-to-send Crew SOS sends an alert within NOMAD to connected terminals. The team tested it with two Windows instances on one computer. Testing across two physical computers remains pending.
+- The library adds the Patient Consulting references and a first-aid glossary entry. See [Ham search and the proposed passage index](docs/HAM-SEARCH.md).
+
 ## How to report an issue
 
 1. In **Settings → Profile → Edit profile**, select the **Developer** role.

@@ -20,6 +20,7 @@ let bodyEdit;
 let moodDraft;
 let documentQuery = '';
 let documentTopic = '';
+const documentTopicFolders = {exercise:'Exercise/', 'patient-consulting':'Patient Consulting/'};
 let openedDocument;
 let summaryPending = '';
 let trendMetric = 'pulse';
@@ -122,7 +123,7 @@ function vitals(entry, keys = Object.keys(metricNames), latest = false) {
     return '<div class="vital '+(flag ? 'review' : '')+'"><span class="vital-header">'+UI.icon(metric.key)+metricNames[metric.key]+'</span><strong'+
       (live ? ' data-archer-reading="'+metric.key+'"' : '')+'>'+(value == null ? '—' : escape(E.format(value)))+'</strong><small>'+
       (value == null ? 'No reading' : escape(metric.unit)+(fromWearable ? ' · ARCher (simulated)' : demoMood || (latest && source.sample && metric.key === 'mood') ? ' · Demo self-report' : latest ? ' · '+formatDay(source.date) : ''))+'</small>'+
-      (flag ? '<small class="baseline">Review'+(source?.sample && simulation() ? ' · Demo baseline '+escape(E.format(metric.base)) : '')+'</small>' : '')+'</div>';
+      (flag ? '<small class="baseline">'+UI.icon('alert')+' Review reading'+(source?.sample && simulation() ? ' · Demo baseline '+escape(E.format(metric.base)) : '')+'</small>' : '')+'</div>';
   }).join('')+'</div>';
 }
 
@@ -155,7 +156,7 @@ function emergencyAlerts() {
   }
   if (E.hasLowBodyTemperature(entry) || entry?.values.impact === 'urgent') {
     const fromCheck = current?.mode === 'check' && current.env === entry.env;
-    const id = entry.emergencyId || (fromCheck && !current.incidentId ? alerts[0].id : '') ||
+    const id = entry.emergencyId || (fromCheck ? alerts[0].id : '') ||
       [date,entry.env,'reading',entry.values.temp ?? '',entry.review || ''].join('|');
     if (!alerts.some(alert => alert.id === id)) alerts.push({
       id,date,env:entry.env,
@@ -188,11 +189,11 @@ function emergencyBanner(withLink = false) {
   const reason = alert.reason || alert.sections?.evidence;
   const onEarth = (alert.env || state.env) === 'earth';
   return '<section class="emergency-banner" role="alert"><h2>'+UI.icon('alert')+
-    (onEarth ? 'Call local emergency services now.' : 'Contact the crew medical officer now.')+'</h2>'+
+    'Immediate help</h2><p><strong>'+(onEarth ? 'Call local emergency services now.' : 'Contact the crew medical officer now.')+'</strong></p>'+
     '<p>'+(onEarth ? 'Follow the steps in the emergency response.' : 'Follow your approved mission emergency procedure.')+'</p>'+
     (reason ? '<p>'+escape(reason)+'</p>' : '')+
     '<div class="actions">'+(withLink ? link('Open emergency guidance','bot','danger') : '')+
-    button('Dismiss alert','review-dismiss-alert','compact')+'</div></section>';
+    button('Mark as handled','review-dismiss-alert','compact')+'</div></section>';
 }
 
 function dismissAlert(incident) {
@@ -202,11 +203,11 @@ function dismissAlert(incident) {
   const another = emergencyAlerts().some(item => !dismissedAlerts.some(record => record.id === item.id));
   const recordedCheck = (state.conversations || []).some(turn => turn.date === E.dateKey() && turn.mode === 'check');
   const dailyFlow = !another && flow().check === 'urgent' ?
-    {...flow(),check:state.checkBeforeAlert === 'done' || recordedCheck ? 'done' : 'pending'} : state.dailyFlow;
+    {...flow(),check:draft()?.mode === 'chat' ? 'pending' : state.checkBeforeAlert === 'done' || recordedCheck ? 'done' : 'pending'} : state.dailyFlow;
   if (!save({...state,dismissedAlerts,dailyFlow})) return;
   $('modal').close();
   render();
-  notify('Alert dismissed. The original report is still in Records.');
+  notify('Marked as handled. The original report is in Records.');
 }
 
 function dashboardCheck(entry) {
@@ -336,17 +337,17 @@ function healthChat(area) {
   const history = healthChatTurns(area);
   const placeholder = mental ? 'Share how you feel or ask for support' : 'Ask about a symptom, reading or physical change';
   const physical = !mental && globalThis.MissionCare ? MissionCare.activeBody(state) : [];
+  const painForm = mental ? '' : pendingPainForm(history,'physical');
   const recorded = physical.length ? '<details class="record-item"><summary>Recorded physical concerns ('+physical.length+')</summary><ul>'+physical.map(item =>
     '<li>'+escape(regionLabel(item.side,item.region))+' · '+escape(symptoms[item.symptom] || item.symptom)+' · '+escape(item.notes || '')+'</li>').join('')+'</ul></details>' : '';
   return card(mental ? 'Mental health with Ham' : 'Physical health with Ham',
     recorded+'<div id="health-chat-log" class="health-transcript" aria-live="polite">'+history.slice(-6).map(turn => messageBubble(turn)).join('')+
     pendingHam(area)+'</div>'+
-    (!mental ? pendingPainForm(history,'physical') : '')+
     (mental ? '<div class="ham-inline ham-composer">'+UI.ham('ham-small',2,'mental')+'<strong>Ham</strong></div>' : '')+
-    '<form id="health-chat-form" class="composer" data-area="'+area+'">'+
+    (painForm || '<form id="health-chat-form" class="composer" data-area="'+area+'">'+
     field('Message',
       '<textarea name="query" rows="2" maxlength="1000" placeholder="'+placeholder+'" required'+(busy ? ' disabled' : '')+'></textarea>')+
-    hamReplyButtons()+'</form>','','wide');
+    hamReplyButtons()+'</form>'),'','wide');
 }
 
 function generalHealth() {
@@ -475,6 +476,7 @@ function bodyConcern(item) {
     Object.keys(regions).map(part=>'<span class="region '+part+(part === item.region ? ' mini-highlight' : '')+'"></span>').join('')+'</span></span>';
   return '<li class="body-concern">'+mini+'<div><strong>'+escape(label)+'</strong><small>'+formatDay(item.date)+' · '+
     (item.intensity == null ? 'Intensity not recorded' : escape(item.intensity)+'/10')+'</small>'+
+    CarePriority.badge(CarePriority.get(item,activeEmergency()))+
     (item.notes ? '<details><summary>Original report</summary><p>'+escape(item.notes)+'</p></details>' : '')+'</div></li>';
 }
 function selectedHistory(selection) {
@@ -505,6 +507,7 @@ function bodyHealth() {
     const [current,...prior] = selectedHistory({side,region});
     return '<div class="record-item"><h3>'+regionLabel(side,region)+'</h3>'+
       (current ? '<p><strong>'+(current.symptom === 'resolved' ? 'Resolved' : 'Active')+'</strong> · '+symptoms[current.symptom]+' · '+(current.intensity == null ? 'Intensity not recorded' : current.intensity+'/10')+' · '+formatDay(current.date)+'</p>'+
+        CarePriority.badge(CarePriority.get(current,activeEmergency()))+
         (current.notes ? '<p>'+escape(current.notes)+'</p>' : '')+(current.onset ? '<p>Started · '+escape(current.onset)+'</p>' : '') : empty('No prior records.'))+
       (prior.length ? '<details><summary>Previous records ('+prior.length+')</summary><ul>'+prior.map(item =>
         '<li>'+formatDay(item.date)+' · '+symptoms[item.symptom]+' · '+item.intensity+'/10 '+escape(item.notes)+'</li>').join('')+'</ul></details>' : '')+'</div>';
@@ -735,10 +738,12 @@ function recordsView() {
       (items.photo ? dailyPhoto(day) : '')+
       (items.check || []).map(item => {
         const entries = [...(item.details || []),...(item.values.note ? [{title:'Observations',answer:item.values.note}] : [])];
+        const observations = entries.map(detail => ({...detail,description:CI.describeObservation(detail.answer,detail.title)}))
+          .filter(detail => detail.description);
         return '<section class="check-in-record"><h3>'+UI.icon('check')+' Check-in · '+stages[item.env]+(item.sample ? ' · Demo' : '')+'</h3>'+vitals(item)+
-          (entries.length ? '<dl class="check-in-observations">'+entries.map(detail => '<div><dt>'+escape(detail.title)+'</dt><dd>'+
-            escape(CI.describeObservation(detail.answer,detail.title))+'</dd></div>').join('')+'</dl>'+
-            '<details><summary>Original check-in notes</summary>'+entries.map(detail=>'<p><strong>'+escape(detail.title)+'</strong> '+escape(detail.answer)+'</p>').join('')+'</details>' : '')+
+          (observations.length ? '<dl class="check-in-observations">'+observations.map(detail => '<div><dt>'+escape(detail.title)+':</dt><dd>'+
+            escape(detail.description)+'</dd></div>').join('')+'</dl>' : '')+
+          (entries.length ? '<details><summary>Original check-in notes</summary>'+entries.map(detail=>'<p><strong>'+escape(detail.title)+':</strong> '+escape(detail.answer)+'</p>').join('')+'</details>' : '')+
           preview(item.image)+'</section>';
       }).join('')+
       (items.journal || []).map(item => '<h3>Journal · '+stages[item.env]+'</h3><p>'+escape(item.text)+'</p>'+recordedSummary(item.summary,'')).join('')+
@@ -838,7 +843,8 @@ function documentsView() {
   const score = item => (item === fullChecklist && /\b(?:iss|acls)\b/.test(query) ? 30 : 0)+
     (query && searchText(item.title).includes(normalizedQuery) ? 10 : 0)+
     (query && searchText(item.relative).includes(normalizedQuery) ? 1 : 0);
-  const matches = library.filter(item => (!documentTopic || item.relative.startsWith('Exercise/')) &&
+  const folder = documentTopicFolders[documentTopic];
+  const matches = library.filter(item => (!folder || item.relative.startsWith(folder)) &&
     !(fullChecklist && /\bISS Medical Checklist\s*-\s*ACLS Algorithm\b/i.test(item.title)) &&
     (!query || searchText(item.relative).includes(normalizedQuery) || item.markdown.toLowerCase().includes(query)))
     .sort((a,b)=>score(b)-score(a));
@@ -870,7 +876,8 @@ function documentsView() {
     '<p id="semantic-status" class="muted" role="status">'+escape(semanticStatus)+'</p>';
   return pageHead('', 'Documents', '',load)+picker+'<div class="workspace-grid document-layout">'+
     card('Local library','<div class="actions">'+button('All references','document-topic','compact','data-topic="" aria-pressed="'+(!documentTopic)+'"')+
-      button('Exercise research','document-topic','compact','data-topic="exercise" aria-pressed="'+(documentTopic === 'exercise')+'"')+'</div>'+
+      button('Exercise research','document-topic','compact','data-topic="exercise" aria-pressed="'+(documentTopic === 'exercise')+'"')+
+      button('Patient Consulting','document-topic','compact','data-topic="patient-consulting" aria-pressed="'+(documentTopic === 'patient-consulting')+'"')+'</div>'+
       '<form id="document-search" class="search-form">'+field('Search documents','<input name="query" type="search" value="'+escape(documentQuery)+'" placeholder="Title or content">')+
       '<button class="button compact">Search</button></form><p class="muted" role="status">'+escape(missionImport || matches.length+' of '+library.length+' documents')+'</p>'+
       (libraryError ? '<p class="error">'+escape(libraryError)+'</p>' : '')+semantic+
@@ -938,9 +945,10 @@ function settingsView() {
     card('Medical model','<p>Medical interpretation · '+escape(AI.clinicalModel())+'</p><p>Chat and explanations · '+escape(AI.model)+'</p><form id="clinical-model-form">'+
       field('Installed Ollama model','<input name="modelName" maxlength="160" value="'+escape(AI.clinicalModel())+'" placeholder="Local MedGemma 1.5 model name" required>')+
       '<p class="error" role="alert"></p><button class="button primary"'+(busy ? ' disabled' : '')+'>Test and use model</button></form>'+
-      '<p><a href="https://ollama.com/library/medgemma1.5:4b">MedGemma 1.5 for Ollama</a></p>')+
+      '<p><a href="https://ollama.com/library/medgemma1.5:4b">MedGemma 1.5 for Ollama</a></p>')+CrewSosUI.settings()+
     (developerMode() ? card('Developer tools', '<div class="actions">'+button('Report issue','report-problem')+
-      button('Open reports folder','open-developer-reports')+'</div>') : '')+'</div>';
+      button('Open reports folder','open-developer-reports')+button('Response inspector','developer-inspector')+
+      button('Test bench','developer-bench')+button('Library verifier','developer-library')+'</div>') : '')+'</div>';
 }
 function applyAppearance() {
   document.documentElement.dataset.theme = appearance.theme;
@@ -1090,9 +1098,9 @@ function workspaceClick(control) {
   else if (action === 'choose-backdrop' && ['earth','panda'].includes(control.dataset.choice)) changeBackdrop(control.dataset.choice);
   else if (action === 'review-dismiss-alert') {
     const alert = activeEmergency();
-    if (alert) openModal('Dismiss emergency alert?',
-      '<form id="dismiss-alert-form" data-incident="'+escape(alert.id)+'"><p>Dismiss this alert after the immediate concern has been handled. The original report will remain in Records.</p>'+
-      '<div class="actions">'+button('Cancel','close')+'<button class="button primary">Dismiss alert</button></div></form>');
+    if (alert) openModal('Mark incident as handled?',
+      '<form id="dismiss-alert-form" data-incident="'+escape(alert.id)+'"><p>Mark the incident as handled after the immediate concern has been addressed. The report is saved in Records.</p>'+
+      '<div class="actions">'+button('Cancel','close')+'<button class="button primary">Mark as handled</button></div></form>');
   } else if (action === 'assistant-tab' && ['chat','check'].includes(tab) && !busy) {
     assistantTab = tab;
     stopSpeech();
@@ -1151,7 +1159,7 @@ function workspaceClick(control) {
   else if (action === 'choose-markdown') $('markdown-files').click();
   else if (action === 'index-semantic') void prepareSemanticSearch();
   else if (action === 'read-markdown') openDocument(control.dataset);
-  else if (action === 'document-topic' && ['', 'exercise'].includes(control.dataset.topic)) {
+  else if (action === 'document-topic' && (control.dataset.topic === '' || Object.hasOwn(documentTopicFolders,control.dataset.topic))) {
     documentTopic = control.dataset.topic;
     documentQuery = '';
     render();
@@ -1231,7 +1239,7 @@ function messageBubble(turn, controls = '', avatar = UI.ham()) {
   const body = turn.role === 'assistant' ? paragraphReply(turn) : '<p>'+escape(turn.content)+'</p>';
   return '<article class="message '+turn.role+(turn.urgent ? ' urgent' : '')+'"'+
     (turn.incidentId ? ' tabindex="-1" data-incident="'+escape(turn.incidentId)+'"' : '')+'><div class="speaker">'+name+
-    (turn.interpreter || turn.localModel ? ' <small class="muted">· '+escape(turn.interpreter || turn.localModel)+'</small>' : '')+'</div>'+body+controls+'</article>';
+    (turn.interpreter || turn.localModel ? ' <small class="muted">· '+escape(turn.interpreter || turn.localModel)+'</small>' : '')+'</div>'+CarePriority.badge(turn.carePriority || (turn.urgent ? 'immediate' : ''))+body+controls+inspectResponseButton(turn)+'</article>';
 }
 
 function assistantView() {
@@ -1253,6 +1261,7 @@ function assistantView() {
     [['chat','Chat with Ham'],['check','Daily check-in']].map(([tab,label]) => button(label,'assistant-tab',assistantTab === tab ? 'selected' : '',
       'data-tab="'+tab+'" aria-pressed="'+(assistantTab === tab)+'"'+(busy ? ' disabled' : ''))).join('')+'</div>'+
     emergencyBanner()+(isCheck ? workflow() : '')+
+    (isCheck && current && alert ? '<p class="notice">Check-in paused. Your answers are saved. Mark the incident as handled to resume.</p>' : '')+
     '<section class="card assistant-shell"><div class="assistant-toolbar"><div class="assistant-head">'+UI.ham()+
       (isCheck ? ' Daily check-in · '+formatDay(E.dateKey()) : ' Ham')+'</div>'+
     '<div class="actions">'+(isCheck && history.length && !current && !alert ?
@@ -1264,7 +1273,7 @@ function assistantView() {
     (current ? intakeTranscript(current,busy ? null : CI.question(current)) :
       messages || empty(isCheck ? 'Start a new daily check-in with Ham. It will be saved in Records.' : 'Hello, '+firstName()+'. How is your shift going?'))+
     pendingHam(assistantTab)+'</div>'+
-    (isCheck ? current && !alert ? intakeComposer(CI.question(current)) : '' : pendingPainForm(history,'chat')+'<form id="chat-form" class="composer">'+field('Message',
+    (isCheck ? current && !alert ? intakeComposer(CI.question(current)) : '' : pendingPainForm(history,'chat') || '<form id="chat-form" class="composer">'+field('Message',
       '<textarea name="query" rows="2" maxlength="1000" placeholder="Ask Ham a question or share how you are doing" required '+(busy ? 'disabled' : '')+'></textarea>')+
       hamReplyButtons()+'</form>')+'</section>';
 }

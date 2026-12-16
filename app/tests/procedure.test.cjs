@@ -22,7 +22,7 @@ const sequence = {
 function load(reply = sequence, accepted, rewrite, rewriteReview = []) {
   const calls = [];
   let receive;
-  const context = createContext({setTimeout,clearTimeout,chrome:{webview:{
+  const context = createContext({setTimeout,clearTimeout,developerMode:() => false,chrome:{webview:{
     addEventListener(_type,listener) { receive = listener; },
     postMessage(raw) {
       const {id,body} = JSON.parse(raw.slice('astra-ai\n'.length));
@@ -31,6 +31,7 @@ function load(reply = sequence, accepted, rewrite, rewriteReview = []) {
       const data = JSON.parse(body.messages[1].content);
       const result = body.format?.properties?.items ? (rewrite ? rewrite(data.items) : data) :
         body.format?.properties?.accepted ? {accepted:rewriteReview} :
+        body.format?.properties?.findings ? {findings:reply.findings || [],limitations:''} :
         body.format?.properties?.route ? {
         route:'medical',responseMode:'procedure',search:'',
         report:data.recent.filter(turn=>turn.role === 'user').at(-1)?.content || data.latest
@@ -145,7 +146,7 @@ test('the live heart-attack wording opens both CPR phases immediately and keeps 
     const escape=value=>String(value).replace(/&/g,'&amp;').replace(/</g,'&lt;');
     const documentTarget=source=>'<a>'+escape(source.title)+'</a>';
   `,context);
-  for (const name of ['sendMessage','sourcesView','summaryParagraph','paragraphReply']) {
+  for (const name of ['appNavigationReply','sendMessage','sourcesView','summaryParagraph','paragraphReply']) {
     runInContext(appFunction(name),context);
   }
   await runInContext("sendMessage('A crewmate is having a heart attack, what is the procedure that I should do. He is floating')",context);
@@ -317,10 +318,16 @@ test('rejects actions with missing or unknown references and an empty sequence',
 });
 
 test('informational answers keep the existing paragraph format', async () => {
-  const {AI,calls} = load({paragraph:'The reference discusses unresponsiveness.',references:[1]});
-  const result = await AI.answer('What does unresponsive mean?',[],library,{},'',false);
+  const {AI,calls} = load({paragraph:'The reference discusses unresponsiveness.',references:[1],
+    findings:[{evidenceId:0,interpretation:'The reference covers how to check on an unresponsive person.'}]});
+  let selected;
+  const result = await AI.answer('What topics are in the unresponsiveness reference?',[],library,{},'',false,'',false,undefined,
+    sources => { selected = sources; });
+  assert.equal(selected[0].id,'first-aid');
+  assert.equal(selected[0].ref,1);
   assert.equal(result.text,'The reference discusses unresponsiveness.');
   assert.equal(result.steps,undefined);
+  assert.equal(calls[0].format.properties.findings.type,'array');
   assert.equal(calls[0].format.properties.steps,undefined);
 });
 
@@ -349,7 +356,7 @@ test('the normal chat entry point saves steps and renders them after reload', as
     const escape = value => String(value).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
     const documentTarget = source => '<a>'+escape(source.title)+'</a>';
   `,context);
-  for (const name of ['sendMessage','sourcesView','summaryParagraph','paragraphReply']) {
+  for (const name of ['appNavigationReply','sendMessage','sourcesView','summaryParagraph','paragraphReply']) {
     runInContext(appFunction(name),context);
   }
   await runInContext("sendMessage('its just a drill')",context);
